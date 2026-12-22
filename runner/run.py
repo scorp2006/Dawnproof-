@@ -59,11 +59,12 @@ def sandbox(experiment, cell, seed):
     venv, base = Path(sys.prefix).resolve(), Path(sys.base_prefix)
     interpreter = [] if base.resolve().is_relative_to("/usr") else [
         arg for target in {base, base.resolve()} for arg in ("--ro-bind", base.resolve(), target)]
-    environment = {"HOME": "/tmp", "PATH": "/usr/bin", "LD_LIBRARY_PATH": "/usr/lib/wsl/lib",
+    # /tmp here is a new, private tmpfs that only this one process can see, not the shared folder of the machine.
+    environment = {"HOME": "/tmp", "PATH": "/usr/bin", "LD_LIBRARY_PATH": "/usr/lib/wsl/lib",  # NOSONAR
                    "CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1"}
     return ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
             *(arg for k, v in environment.items() for arg in ("--setenv", k, v)),
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",
+            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",  # NOSONAR
             *(arg for p in ("/usr", "/lib", "/lib64", "/bin", "/etc/ld.so.cache") for arg in ("--ro-bind", p, p)),
             "--dev-bind-try", "/dev/dxg", "/dev/dxg", "--ro-bind-try", "/usr/lib/wsl", "/usr/lib/wsl",
             *interpreter, "--ro-bind", venv, venv,
