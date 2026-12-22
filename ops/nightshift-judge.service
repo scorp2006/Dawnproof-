@@ -1,0 +1,20 @@
+[Unit]
+Description=Judge: owns the hidden data and scores predictions
+After=local-fs.target
+
+[Service]
+User=judge
+WorkingDirectory=/opt/nightshift-judge
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/judge-venv/bin/python -m judge serve
+Restart=always
+RestartSec=5
+UMask=0077
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/judge /srv/nightshift/verdicts /srv/nightshift/visible
+
+[Install]
+WantedBy=multi-user.target
