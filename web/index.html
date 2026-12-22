@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dawnproof</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div id="sunrise" aria-hidden="true"></div>
+<header>
+  <h1>Dawnproof</h1>
+  <p>Bring your data at night. Wake up to proof.</p>
+  <p><a href="/report">Saved report</a></p>
+</header>
+<main>
+  <div>
+    <section aria-labelledby="h-alive">
+      <h2 id="h-alive">Is it alive</h2>
+      <p id="status" role="status">Loading…</p>
+      <p id="times"></p>
+      <p id="offline" class="problem" role="alert"></p>
+    </section>
+    <section aria-labelledby="h-now"><h2 id="h-now">Now</h2><div id="now"></div></section>
+    <section aria-labelledby="h-hidden"><h2 id="h-hidden">Hidden week</h2><p id="hidden"></p></section>
+    <section aria-labelledby="h-scores"><h2 id="h-scores">Score to beat</h2><div id="scores"></div></section>
+  </div>
+  <div>
+    <section aria-labelledby="h-events"><h2 id="h-events">What happened</h2><div id="events"></div></section>
+  </div>
+</main>
+</body>
+</html>
