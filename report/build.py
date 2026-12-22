@@ -7,6 +7,8 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from runner.split import split
+
 ROOT = Path(__file__).resolve().parents[1]
 FAMILIES = ["lightgbm", "deep", "combination", "statistical"]
 GROUPS = ["zero", "low", "middle", "high"]
@@ -50,17 +52,105 @@ def show(value):
     return f"{value:.4f}" if isinstance(value, float) else str(value)
 
 
+def local(value):
+    return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z (UTC%z)")
+
+
+def short(cause):
+    """One line of at most 200 characters, without session ids or advice on permission flags."""
+    text = str(cause or "none saved")
+    if re.search(r"requested permission|--prompt-permission-mode|PermissionRequest|permission check", text, re.I):
+        return "Tirion was blocked by its own permission check"
+    lines = [line for x in text.split("\n") if (line := re.sub(r"(tirion: )?(session )?\bsess_\w+", "", x).strip())]
+    text = "; ".join(dict.fromkeys(lines[:1] + lines[-1:]))  # how it ended and the last thing it said
+    return text if len(text) <= 200 else text[:197] + "..."
+
+
+def baseline(rules, shared, lessons, scope):
+    saved = [read_json(shared / "verdicts" / f"best_{scope}.json")]
+    saved += [(x.get("scores") or {}).get("best_before") for x in lessons if x.get("scope") == scope]
+    return next((b for b in saved if b and b.get("experiment") in rules["baselines"]), None)
+
+
+def final_verdicts(shared, skip):
+    return [v for path in sorted((shared / "verdicts").glob("*.json")) if (v := read_json(path))
+            and v.get("kind") == "final" and v.get("status") == "scored" and v.get("experiment") not in skip]
+
+
+def summary_blocks(rules, shared, state, events, lessons, skip):
+    yield "h2", "In short"
+    series = f"all {rules['scopes']['full']:,} series"
+    best = read_json(shared / "verdicts" / "best_full.json")
+    base = baseline(rules, shared, lessons, "full")
+    if not best or best.get("experiment") in skip:
+        model = "No full-scope result is saved yet."
+    elif best["experiment"] in rules["baselines"]:
+        model = (f"No model has beaten the simple forecast on {series} yet. "
+                 f"Its error score is {show(best['wape_clean'])} (lower is better).")
+    elif not base:
+        model = (f"Best full model {best['experiment']}: error score {show(best['wape_clean'])} on {series}. "
+                 "No simple forecast score is saved to compare with.")
+    else:
+        model = (f"Best full model {best['experiment']}: about "
+                 f"{100 * (1 - best['wape_clean'] / base['wape_clean']):.0f}% less error than the simple forecast "
+                 f"({show(best['wape_clean'])} against {show(base['wape_clean'])} on {series}).")
+    lines = [model]
+    finals = final_verdicts(shared, skip)
+    for v in finals:
+        before = v.get("best_before") or {}
+        against = (f" against {show(before.get('wape_clean'))} for the simple forecast"
+                   if before.get("experiment") in rules["baselines"] else "")
+        lines.append(f"Hidden week, which chose no model: {v['experiment']} had an error score of "
+                     f"{show(v['mean']['wape_clean'])}{against}.")
+    if not finals:
+        lines.append("No hidden-week score is saved." if read_jsonl(shared / "verdicts" / "ledger.jsonl")
+                     else "The hidden week is not used yet.")
+    outcomes = {x.get("id"): x.get("outcome") for x in lessons}
+    tried = set(outcomes) | {e["experiment"] for e in events if e.get("experiment")}
+    counts = Counter(outcomes.values())
+    won, lost, failed = counts["promoted"], counts["not better"], counts["failed"] + counts["rejected"]
+    lines.append(f"Experiments tried: {len(tried)}. Won: {won}. Did not win: {lost}. Failed: {failed}. "
+                 f"No result yet: {len(tried) - won - lost - failed}.")
+    cards = read_json(state / "findings.json")
+    held = [c for c in cards or [] if c.get("verdict") == "held"]
+    held.sort(key=lambda c: max((abs(v or 0) for k, v in c["holdout"].items() if k.startswith("effect_")), default=0),
+              reverse=True)
+    lines += [f"Finding that held: {c['question']} {c['idea']}" for c in held[:3]]
+    if not held:
+        lines.append("No finding held on the later data." if cards else "No findings are saved yet.")
+    yield "ul", lines
+
+
+def period(events):
+    """Splits off the last run period, which began with the last loop start that set a new end time."""
+    begin, end = 0, None
+    for i, event in enumerate(events):
+        if event.get("step") == "loop" and event.get("event") == "started":
+            new = (event.get("detail") or {}).get("end")
+            if new != end:
+                begin, end = i, new
+    return events[:begin], events[begin:]
+
+
 def run_blocks(events, lessons):
     yield "h2", "The run"
+    before, events = period(events)
+    earlier = []
+    if before:
+        start = datetime.fromisoformat(events[0]["time"])
+        earlier = [x for x in lessons if x.get("time") and datetime.fromisoformat(x["time"]) < start]
+    current = [x for x in lessons if x not in earlier]
+    saved = {x.get("id") for x in lessons}
+    seen = {e.get("experiment") for e in events} - {None}
     if events:
         times = sorted(datetime.fromisoformat(e["time"]) for e in events)
         hours = (times[-1] - times[0]).total_seconds() / 3600
-        yield "ul", [f"Start: {times[0].isoformat(timespec='seconds')}",
-                     f"End (last saved event): {times[-1].isoformat(timespec='seconds')}", f"Hours: {hours:.2f}"]
+        yield "ul", [f"Start: {local(times[0].isoformat())}",
+                     f"End (last saved event): {local(times[-1].isoformat())}", f"Hours: {hours:.2f}"]
     else:
         yield "p", "No run has been recorded yet."
-    counts = Counter(x.get("outcome") for x in lessons)
-    unfinished = {e.get("experiment") for e in events} - {x.get("id") for x in lessons}
+    counts = Counter(x.get("outcome") for x in current)
+    unfinished = seen - saved
     if unfinished:
         counts["without a saved outcome"] = len(unfinished)
     if counts:
@@ -77,6 +167,12 @@ def run_blocks(events, lessons):
         yield "ul", [f"Job crashes: {names['crashed'] + names['failed']}",
                      f"Restarts (steps started again): {sum(n - 1 for n in started.values())}",
                      f"Waits for Claude: {len(waiting)}, planned waiting hours: {planned / 3600:.2f}"]
+    old = {e.get("experiment") for e in before} - {None} - saved - seen
+    listed = [f"{x.get('id')}: {x.get('outcome')}" for x in earlier]
+    listed += [f"{name}: no saved outcome" for name in sorted(old)]
+    if listed:
+        yield "h3", "Before this run"
+        yield "ul", listed
 
 
 def rule_blocks(rules):
@@ -90,14 +186,12 @@ def rule_blocks(rules):
         "A model is promoted only if its gain is above zero and larger than the noise."]
 
 
-def model_blocks(rules, state, shared, lessons, family):
+def model_blocks(rules, state, shared, lessons, family, unsplit):
     yield "h2", "Models"
     rows = []
     for scope in rules["scopes"]:
         mine = [x for x in lessons if x.get("scope") == scope]
-        saved = [read_json(shared / "verdicts" / f"best_{scope}.json")]
-        saved += [(x.get("scores") or {}).get("best_before") for x in mine]
-        base = next((b for b in saved if b and b.get("experiment") in rules["baselines"]), None)
+        base = baseline(rules, shared, lessons, scope)
         rows.append([scope, "stronger baseline", base["experiment"] if base else "none saved yet",
                      base and base.get("wape_clean"), None, None, None, *[None] * len(GROUPS)])
         scored = [x for x in mine if x.get("scores")]
@@ -108,14 +202,16 @@ def model_blocks(rules, state, shared, lessons, family):
                 rows.append([scope, f"best {name}", "none tried yet", *[None] * (4 + len(GROUPS))])
                 continue
             best = min(found, key=lambda x: x["scores"]["mean"]["wape_clean"])
-            split = read_json(state / "experiments" / best["id"] / "run" / "split.json")
-            groups = [(split or {}).get("mean", {}).get(g, {}).get("wape_clean") for g in GROUPS]
+            volumes = read_json(state / "experiments" / best["id"] / "run" / "split.json")
+            groups = [(volumes or {}).get("mean", {}).get(g, {}).get("wape_clean") for g in GROUPS]
             scores = best["scores"]
             rows.append([scope, f"best {name}", best["id"], scores["mean"]["wape_clean"], scores.get("gain"),
                          scores.get("noise"), best.get("outcome") == "promoted", *groups])
     yield "table", ["scope", "model", "experiment", "mean wape_clean", "gain", "noise", "promoted",
                     *[f"{g} volume wape_clean" for g in GROUPS]], rows
     yield "p", "Gain and noise are against the best at the time of judging. A dash means that nothing is saved."
+    if unsplit:
+        yield "p", f"The scores by sales volume could not be computed for {', '.join(unsplit)}."
 
 
 def leak_blocks(leaks):
@@ -125,15 +221,14 @@ def leak_blocks(leaks):
     last = leaks[-1]
     result = ("the check rejected it" if last["event"] == "planted leak caught"
               else "the check did NOT reject it, so the run stopped before any experiment")
-    yield "p", (f"On {last.get('time')} an experiment that cheats on purpose was given to the leak check, "
+    yield "p", (f"On {local(last['time'])} an experiment that cheats on purpose was given to the leak check, "
                 f"and {result}.")
 
 
 def hidden_blocks(rules, shared, skip):
     yield "h2", "Hidden week"
     used = len(read_jsonl(shared / "verdicts" / "ledger.jsonl"))
-    finals = [v for path in sorted((shared / "verdicts").glob("*.json")) if (v := read_json(path))
-              and v.get("kind") == "final" and v.get("status") == "scored" and v.get("experiment") not in skip]
+    finals = final_verdicts(shared, skip)
     if not used and not finals:
         yield "p", "The hidden week is not used yet."
         return
@@ -143,17 +238,17 @@ def hidden_blocks(rules, shared, skip):
         return
     metrics = ["wape_clean", "wape_all", "bias_clean", "bias_all"]
 
-    def baseline(v):
+    def simple(v):
         best = v.get("best_before") or {}
         return best.get("wape_clean") if best.get("experiment") in rules["baselines"] else "none saved"
 
-    rows = {v["experiment"]: [v["experiment"], *[v["mean"].get(m) for m in metrics], baseline(v)] for v in finals}
+    rows = {v["experiment"]: [v["experiment"], *[v["mean"].get(m) for m in metrics], simple(v)] for v in finals}
     yield "table", ["experiment", *metrics, "baseline wape_clean"], list(rows.values())
 
 
 def lesson_blocks(state, lessons, family):
     yield "h2", "What failed and why"
-    failed = [f"{x.get('id')} ({x.get('scope')}, {x.get('outcome')}): {x.get('cause')}"
+    failed = [f"{x.get('id')} ({x.get('scope')}, {x.get('outcome')}): {short(x.get('cause'))}"
               for x in lessons if x.get("outcome") in ("failed", "rejected")]
     yield ("ul", failed) if failed else ("p", "No failed or rejected experiment is saved.")
     yield "h2", "Lessons"
@@ -164,7 +259,7 @@ def lesson_blocks(state, lessons, family):
         written = read_json(state / "experiments" / str(x.get("id")) / "write_code.json") or {}
         yield "ul", [f"Scope: {x.get('scope')}, family: {family(x.get('id'))}", f"Idea: {x.get('idea')}",
                      *([f"Code: {written['source']}"] if written.get("source") else []),
-                     f"Cause: {x.get('cause')}", f"Retest when: {x.get('retest_when')}"]
+                     f"Cause: {short(x.get('cause'))}", f"Retest when: {x.get('retest_when')}"]
 
 
 def finding_blocks(state, lessons):
@@ -212,7 +307,21 @@ def limit_blocks(rules):
         "Sample results are not full results."]
 
 
-def blocks(shared, state):
+def write_splits(state):
+    """Scores by sales volume for every finished run that has none. Returns the experiments where that failed."""
+    failed = []
+    for run in sorted(state.glob("experiments/*/run")):
+        if (run / "run.json").exists() and not (run / "split.json").exists():
+            try:
+                done = split(run) == 0
+            except Exception:  # whatever is wrong with one run, the report is still written
+                done = False
+            if not done:
+                failed.append(run.parent.name)
+    return failed
+
+
+def blocks(shared, state, unsplit):
     rules = json.loads((ROOT / "rules.json").read_text())
     events = read_jsonl(state / "events.jsonl")
     lessons = read_jsonl(state / "lessons.jsonl")
@@ -223,16 +332,22 @@ def blocks(shared, state):
     events = [e for e in events if not planted(e) and e.get("experiment") not in skip]
     lessons = [x for x in lessons if not planted(x) and x.get("id") not in skip]
 
-    def family(name):
-        folder = state / "experiments" / str(name)
-        cards = [read_json(folder / "code" / "card.json"), (read_json(folder / "propose.json") or {}).get("card")]
-        return next((c["family"] for c in cards if c and c.get("family")), "unknown")
+    def family(name):  # the same for an experiment and its full copy
+        original = str(name).removesuffix("-full")
+        for one in (original, f"{original}-full"):
+            folder = state / "experiments" / one
+            cards = [*(x for x in lessons if x.get("id") == one), read_json(folder / "code" / "card.json"),
+                     (read_json(folder / "propose.json") or {}).get("card")]
+            if found := next((c["family"] for c in cards if c and c.get("family")), None):
+                return found
+        return "unknown"
 
     yield "h1", "Dawnproof report"
+    yield from summary_blocks(rules, shared, state, events, lessons, skip)
     yield from run_blocks(events, lessons)
     yield from rule_blocks(rules)
     yield from leak_blocks(leaks)
-    yield from model_blocks(rules, state, shared, lessons, family)
+    yield from model_blocks(rules, state, shared, lessons, family, [x for x in unsplit if x not in skip])
     yield from hidden_blocks(rules, shared, skip)
     yield from lesson_blocks(state, lessons, family)
     yield from finding_blocks(state, lessons)
@@ -290,7 +405,7 @@ def web(parts):
 
 
 def build(shared, state):
-    parts = list(blocks(shared, state))
+    parts = list(blocks(shared, state, write_splits(state)))
     out = state / "report"
     out.mkdir(parents=True, exist_ok=True)
     for name, render in (("report.md", markdown), ("report.html", web)):

@@ -11,6 +11,7 @@ body { margin: 0; background: var(--back); color: var(--text); font: 16px/1.5 sy
 header, main { max-width: 76rem; margin: auto; padding: 0 1rem; }
 h1 { margin: 1rem 0 0; }
 header p { margin: 0.25rem 0; color: var(--quiet); }
+#best p { color: var(--text); font-size: 1.125rem; font-weight: 600; }
 h2 { border-bottom: 1px solid var(--rule); font-size: 1.25rem; }
 a { color: var(--link); }
 :focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }

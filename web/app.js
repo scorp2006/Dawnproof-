@@ -11,7 +11,7 @@ function el(tag, text, attributes = {}, children = []) {
 }
 
 const number = (value) => (value === null ? "—" : value.toFixed(4));
-const when = (ms) => (ms === null ? "unknown time" : new Date(ms).toLocaleString());
+const when = (ms) => (ms === null ? "unknown time" : new Date(ms).toLocaleString(undefined, { timeZoneName: "short" }));
 function span(ms) {
   const s = Math.max(0, Math.round(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return h ? `${h} h ${m} min` : m ? `${m} min ${s % 60} s` : `${s} s`;
@@ -101,6 +101,7 @@ async function refresh() {
     if (!response.ok) throw new Error(response.statusText);
     const s = await response.json();
     alive(s);
+    part("best", s.scopes.map((x) => x.sentence), (list) => list.toReversed().map((text) => el("p", text)));
     part("now", s.experiments, now);
     part("hidden", s.hidden, (h) => [`Looks used: ${h.used} of ${h.allowed} allowed.`]);
     part("scores", { scopes: s.scopes, scored: s.scored }, scores);

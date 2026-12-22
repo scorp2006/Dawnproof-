@@ -180,4 +180,42 @@ describe("engine", { concurrency: 8 }, () => {
     assert.equal(at(`limit reached|${now / 1000 + 60}`), "2026-01-10T10:01:00.000Z");
     for (const s of ["resets 2026-01-20T00:00:00Z", "resets 2026-01-09T00:00:00Z", "resets soon", "resets 3am (Not/AZone)", "resets 9:59am (UTC)", "at 3am"]) assert.equal(at(s), null, s);
   });
+
+  // Earlier experiments as their files would look, with code of the given size.
+  function seed(w, id, card, { source = "claude", bytes = 0 } = {}) {
+    const dir = `${w.state}/experiments/${id}`;
+    mkdirSync(`${dir}/code`, { recursive: true });
+    writeFileSync(`${dir}/propose.json`, JSON.stringify({ status: "ok", scope: "sample", source, card: { idea: `idea of ${id}`, method: `method of ${id}`, family: "statistical", ...card } }));
+    writeFileSync(`${dir}/code/experiment.py`, `# code of ${id}\n${"#".repeat(bytes)}\n`);
+  }
+
+  test("the planner sees open ideas, counts proposals and must leave a finding used twice in a row", async (t) => {
+    const w = setup(t, { FAKE_CLAUDE: "use-holiday,use-rain" });
+    mkdirSync(w.state, { recursive: true });
+    writeFileSync(`${w.state}/findings.json`, JSON.stringify(["holiday", "rain"].map((id) => ({ id, question: "q", verdict: "held", caution: "c", evidence: {}, holdout: {} }))));
+    seed(w, "e2", { finding: "holiday" });
+    seed(w, "e3", { finding: "holiday" });
+    seed(w, "e3-full", { finding: "holiday" }, { source: "promoted from e3" });
+    writeFileSync(`${w.state}/lessons.jsonl`, `${JSON.stringify({ id: "e2", outcome: "failed", finding: "holiday", scores: null })}\n`);
+    const r = await w.engine("--id", "e9", "--stage", "prepare").done;
+    assert.equal(r.code, 0, r.err);
+    const prompt = readFileSync(`${w.state}/claude/e9-propose/in.1`, "utf8");
+    assert.match(prompt, /not scored yet \(id \| family \| finding \| idea\):\ne3 \| statistical \| holiday \| idea of e3\ne3-full \|/);
+    assert.match(prompt, /last five proposals:\ne2 \| statistical \| holiday \| idea of e2\ne3 \|[^\n]*\nPropose something clearly different/);
+    assert.match(prompt, /"id":"holiday".*"experiments_that_used_it":2,/);
+    assert.match(prompt, /The last 2 ideas were all "statistical"/);
+    assert.match(readFileSync(`${w.state}/claude/e9-propose/in.2`, "utf8"), /last two proposals both used the finding "holiday"/);
+    assert.equal(json(`${w.state}/experiments/e9/propose.json`).card.finding, "rain");
+  });
+
+  test("code of at most two named experiments, 40 KB together, goes to the programmer", async (t) => {
+    for (const [bytes, included] of [[10, ["e2", "e3"]], [30_000, ["e2"]]]) {
+      const w = setup(t, { FAKE_CLAUDE: "build-e2 e3 e4" });
+      for (const id of ["e2", "e3", "e4"]) seed(w, id, {}, { bytes });
+      const r = await w.engine("--id", "e9", "--stage", "prepare").done;
+      assert.equal(r.code, 0, r.err);
+      const { argv } = w.calls("tirion")[0], prompt = argv[argv.indexOf("--prompt") + 1];
+      assert.deepEqual([...prompt.matchAll(/^# code of (\S+)$/gm)].map((m) => m[1]), included);
+    }
+  });
 });

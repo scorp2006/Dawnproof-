@@ -31,6 +31,8 @@ const fakes = {
     else if (act === "failedfinding") card(1, "weekday");
     else if (act === "long") card(1, found, " ".repeat(200_000));
     else if (act === "repeat") card(1);
+    else if (act.startsWith("use-")) card(calls("claude").length, act.slice(4));
+    else if (act.startsWith("build-")) card(act.slice(6));
     else if (act === "shape") say('{"idea":"weekly lag"}');
     else if (act === "limit") say("You have used everything for now, come back later", true);
     else if (act === "garbage") console.log("<html>502</html>");

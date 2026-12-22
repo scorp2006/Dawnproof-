@@ -42,12 +42,42 @@ function slice(path, fromEnd) { // at most TAIL bytes of the end, or 4 KB of the
   }
 }
 
+// A cause as one line of at most 200 characters, without session ids or advice on permission flags.
+function short(cause) {
+  const text = str(cause);
+  if (/requested permission|--prompt-permission-mode|PermissionRequest|permission check/i.test(text)) return "Tirion was blocked by its own permission check";
+  const lines = text.split("\n").map((l) => l.replace(/(tirion: )?(session )?\bsess_\w+/g, "").trim()).filter(Boolean);
+  const line = [...new Set([...lines.slice(0, 1), ...lines.slice(-1)])].join("; "); // how it ended and the last thing it said
+  return line.length <= 200 ? line : `${line.slice(0, 197)}...`;
+}
+
+// The best result of a scope as a sentence.
+function sentence(scope, best, baseline) {
+  const count = rules.scopes[scope].toLocaleString("en-US"), on = scope === "full" ? `all ${count} series` : `the ${count} sample series`;
+  if (!best || best.wape === null) return `No score on ${on} is saved yet.`;
+  if (rules.baselines.includes(best.experiment)) return `No model has beaten the simple forecast ${best.wape.toFixed(4)} on ${on} yet.`;
+  const than = baseline === null ? "" : `, ${Math.round(100 * (1 - best.wape / baseline))}% less error than the simple forecast ${baseline.toFixed(4)}`;
+  return `Best so far on ${on}: ${best.wape.toFixed(4)}${than}.`;
+}
+
+// The same for an experiment and its full copy.
+function familyOf(id, lessons) {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) return "unknown";
+  const original = id.replace(/-full$/, "");
+  for (const one of [original, `${original}-full`]) {
+    const dir = `${STATE}/experiments/${one}`;
+    const family = lessons.find((l) => l.id === one && l.family)?.family || json(`${dir}/code/card.json`)?.family || json(`${dir}/propose.json`)?.card?.family;
+    if (family) return str(family) || "unknown";
+  }
+  return "unknown";
+}
+
 // One event in plain words; kind is "problem", "wait", "restart" or "".
 function words(e, again) {
   const d = e.detail && typeof e.detail === "object" ? e.detail : {};
   const step = str(e.step).replaceAll("_", " "), id = str(e.experiment);
   const who = [id, step === "loop" ? "" : step].filter(Boolean).join(", ") || "Run";
-  const why = str(d.cause || d.error).trim().split("\n").at(-1).slice(0, 200);
+  const why = short(d.cause || d.error);
   const say = (kind, text) => ({ kind, text: `${text}${why ? ` (${why})` : ""}` });
   switch (e.event) {
     case "started":
@@ -120,22 +150,16 @@ function state() {
   const plantedIds = new Set(lessons.filter(planted).map((l) => l.id));
   const scored = lessons.filter((l) => !planted(l) && !plantedIds.has(l.id) && num(l.scores?.mean?.wape_clean) !== null)
     .sort((a, b) => time(a.time) - time(b.time))
-    .map((l, order) => {
-      const dir = /^[a-z0-9][a-z0-9-]*$/.test(l.id) ? `${STATE}/experiments/${l.id}` : null;
-      const family = l.family || (dir && (json(`${dir}/code/card.json`)?.family || json(`${dir}/propose.json`)?.card?.family));
-      return {
-        order, id: str(l.id), scope: str(l.scope), family: str(family) || "unknown", wape: l.scores.mean.wape_clean,
-        gain: num(l.scores.gain), noise: num(l.scores.noise), verdict: str(l.outcome), before: l.scores.best_before,
-      };
-    });
+    .map((l, order) => ({
+      order, id: str(l.id), scope: str(l.scope), family: familyOf(str(l.id), lessons), wape: l.scores.mean.wape_clean,
+      gain: num(l.scores.gain), noise: num(l.scores.noise), verdict: str(l.outcome), before: l.scores.best_before,
+    }));
   const scopes = Object.keys(rules.scopes).map((scope) => {
     const best = json(`${SHARED}/verdicts/best_${scope}.json`);
     const base = [best, ...scored.filter((s) => s.scope === scope).map((s) => s.before)].find((b) => rules.baselines.includes(b?.experiment));
-    return {
-      scope,
-      best: best && { experiment: str(best.experiment), wape: num(best.wape_clean) },
-      baseline: base ? num(base.wape_clean) : null,
-    };
+    const top = best && { experiment: str(best.experiment), wape: num(best.wape_clean) };
+    const baseline = base ? num(base.wape_clean) : null;
+    return { scope, best: top, baseline, sentence: sentence(scope, top, baseline) };
   });
 
   const seen = new Set(), tail = rows(slice(`${STATE}/events.jsonl`, true));

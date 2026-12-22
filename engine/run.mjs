@@ -56,6 +56,25 @@ function refuseRepeat(card) {
   }
   return card;
 }
+// Every idea Claude or a card file proposed, oldest first. A full copy of a promoted one is not a new idea.
+const proposals = () => others().map((x) => ({ id: x, ...outputOf(x, "propose") })).filter((p) => p.card && !p.source.startsWith("promoted"));
+function refuseSameFinding(card) {
+  const made = proposals(), uses = (f) => made.filter((p) => p.card.finding === f).length, last = made.slice(-2);
+  if (card.finding && last.length === 2 && last.every((p) => p.card.finding === card.finding) && usable().some((f) => uses(f) < uses(card.finding)))
+    throw new Error(`The last two proposals both used the finding "${card.finding}". Build on a finding that was used less often.`);
+  return card;
+}
+function openIdeas() {
+  const recorded = new Set(lines(LESSONS).map((l) => l.id));
+  const pending = others().map((x) => ({ id: x, card: outputOf(x, "propose")?.card })).filter((p) => p.card && !recorded.has(p.id));
+  const list = (items) => items.map(({ id: x, card }) => `${x} | ${card.family ?? "unknown"} | ${card.finding ?? "none"} | ${card.idea}`).join("\n") || "none";
+  return `Proposed and not scored yet (id | family | finding | idea):
+${list(pending)}
+The last five proposals:
+${list(proposals().slice(-5))}
+Propose something clearly different from all of these.
+A "combination" idea may build on the code of up to two earlier experiments: name their ids in "idea" or "method" and the programmer gets their experiment.py.`;
+}
 function pastResults() {
   const lessons = lines(LESSONS), scored = lessons.filter((l) => l.scores).sort((a, b) => a.scores.mean.wape_clean - b.scores.mean.wape_clean);
   let text = `Scored experiments, best first (id, family, mean wape_clean; ids ending -full are full scope):
@@ -67,17 +86,17 @@ ${scored.slice(0, 30).map((l) => `${l.id} ${l.family ?? "unknown"} ${l.scores.me
     text += `\nLast training (${l.id}, ${l.scope}), peaks of one run: ${peak("seconds")} seconds, ${gb("peak_ram_bytes")} GB main memory, ${gb("peak_gpu_bytes")} GB GPU memory.`;
     break;
   }
-  const recent = others().map((x) => outputOf(x, "propose")).filter((p) => p?.card && !p.source.startsWith("promoted")).slice(-3).map((p) => p.card.family);
-  if (recent.length === 3 && recent[0] && recent.every((f) => f === recent[0])) {
+  const recent = proposals().slice(-2).map((p) => p.card.family);
+  if (recent.length === 2 && recent[0] && recent.every((f) => f === recent[0])) {
     const rest = FAMILIES.filter((f) => f !== recent[0]), rare = rest.filter((f) => scored.filter((l) => l.family === f).length < scored.length / 4);
-    text += `\nThe last 3 ideas were all "${recent[0]}". Use a different family: ${(rare.length ? rare : rest).join(" or ")}.`;
+    text += `\nThe last 2 ideas were all "${recent[0]}". Use a different family: ${(rare.length ? rare : rest).join(" or ")}.`;
   }
   return text;
 }
 function findingsText() {
   const all = findings();
   if (!all.length) return "No findings about the shops are saved.";
-  const used = lines(LESSONS).filter((l) => l.scores).map((l) => l.finding);
+  const used = proposals().map((p) => p.card.finding);
   const effect = (numbers) => Object.fromEntries(Object.entries(numbers).filter(([k]) => /^(effect|interval_95)_/.test(k)));
   const list = all.map((f) => JSON.stringify({ id: f.id, question: f.question, verdict: f.verdict, experiments_that_used_it: used.filter((u) => u === f.id).length,
     first_period: effect(f.evidence), later_period: effect(f.holdout), caution: f.caution })).join("\n");
@@ -92,7 +111,7 @@ async function propose() {
   if (existsSync(CARD)) return { status: "ok", scope, source: "file", card: cardFrom(CARD) };
   const card = await ask({
     dir: inside(`${STATE}/claude`, `${id}-propose`), log: log("propose"),
-    validate: (s) => refuseRepeat(checkCard(JSON.parse(s.trim().replace(/^```(?:json)?/, "").replace(/```$/, "").trim()), true)),
+    validate: (s) => refuseSameFinding(refuseRepeat(checkCard(JSON.parse(s.trim().replace(/^```(?:json)?/, "").replace(/```$/, "").trim()), true))),
     instructions: `You plan forecasting experiments. Reply with only one JSON object: {"idea": string, "reason": string, "method": string, "family": "lightgbm"|"deep"|"statistical"|"combination", "future_inputs": [column names]${usable().length ? ', "finding": string, "finding_use": string' : ""}}`,
     prompt: `Propose one new experiment that could beat the current best.
 
@@ -106,6 +125,8 @@ A promoted idea is run again on ${rules.scopes.full / rules.scopes.sample} times
 An idea or method that was already used is refused.
 
 ${findingsText()}
+
+${openIdeas()}
 
 Scope: ${scope} (${rules.scopes[scope]} series)
 Current best: ${readText(`${SHARED}/verdicts/best_${scope}.json`).trim() || "none yet"}
@@ -132,7 +153,21 @@ Everything you need is in this message. Read, search and write only inside this 
 Before you finish, run this check until it exits with 0, and fix what it reports:
 cd ${ROOT} && ${PYTHON.join(" ")} -m runner check ${CODE}
 For your own tests use ${PYTHON.join(" ")} in this folder. Never set environment variables in a command.
-${adaptText()}${extra}`;
+${adaptText()}${builtOnText()}${extra}`;
+
+function builtOnText() { // Tirion may not look outside its folder, so the code an idea names comes with the prompt
+  const { idea, method } = output("propose").card, text = `${idea}\n${method}`, path = (x) => `${STATE}/experiments/${x}/code/experiment.py`;
+  const named = others().map((x) => [text.search(new RegExp(`(?<![a-z0-9-])${x}(?![a-z0-9]|-full)`, "i")), x])
+    .filter(([at, x]) => at >= 0 && existsSync(path(x))).sort((a, b) => a[0] - b[0]).slice(0, 2);
+  let room = 40 * 1024, out = "";
+  for (const [, x] of named) {
+    const code = readText(path(x));
+    if (Buffer.byteLength(code) > room) continue;
+    room -= Buffer.byteLength(code);
+    out += `\nThe idea builds on experiment ${x}. Its experiment.py:\n\`\`\`python\n${code}\n\`\`\`\n`;
+  }
+  return out;
+}
 
 function adaptText() { // only for a full copy whose sample code would not fit the limits
   const a = output("propose").adapt;

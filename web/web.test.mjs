@@ -120,6 +120,25 @@ test("a loop that finished in time is finished, with prepared experiments left o
   assert.deepEqual([s.status, s.left], ["finished", 1]);
 });
 
+test("best results as sentences, short causes, one family for a full copy, events last", async () => {
+  put(`${SHARED}/verdicts/best_full.json`, { experiment: "e8-full", wape_clean: 0.3153 });
+  const before = { experiment: "weekday_mean_4", wape_clean: 0.3834 };
+  const lesson = (id, scope, extra) => `${JSON.stringify({ id, scope, scores: { mean: { wape_clean: 0.3153 }, best_before: before }, ...extra })}\n`;
+  put(`${STATE}/lessons.jsonl`, lesson("e8", "sample") + lesson("e8-full", "full", { family: "deep" }));
+  const failed = (cause) => `${JSON.stringify({ time: ago(1), experiment: "e8", step: "train", event: "crashed", detail: { cause } })}\n`;
+  put(`${STATE}/events.jsonl`, failed(`exit code 1\ntirion: session sess_ab12\n${"x".repeat(500)}`)
+    + failed("exit code 1\ntirion: session sess_ab12\nerror: non-interactive prompt requested permission; rerun with --prompt-permission-mode auto-approve-ask"));
+  const s = await state();
+  assert.deepEqual(s.scopes.map((x) => x.sentence), ["No model has beaten the simple forecast 0.3000 on the 2,000 sample series yet.",
+    "Best so far on all 50,000 series: 0.3153, 18% less error than the simple forecast 0.3834."]);
+  assert.deepEqual(s.scored.map((x) => x.family), ["deep", "deep"]);
+  assert.equal(s.events[0].text, "Crash: e8, train job crashed (Tirion was blocked by its own permission check)");
+  assert.equal(s.events[1].text, `Crash: e8, train job crashed (exit code 1; ${"x".repeat(184)}...)`);
+  const page = (await ask("/")).body;
+  assert.ok(page.indexOf('id="best"') < page.indexOf("<main>"));
+  assert.ok(page.lastIndexOf("<section") === page.indexOf('<section aria-labelledby="h-events"')); // one column on a phone
+});
+
 test("wrong host, POST and other paths are refused", async () => {
   for (const host of ["evil.example", `evil.example:${port}`, "127.0.0.1", "localhost:1"]) assert.equal((await ask("/api/state", { host })).code, 403);
   assert.equal((await ask("/api/state", { method: "POST" })).code, 405);
