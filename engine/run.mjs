@@ -69,6 +69,7 @@ card.json must hold exactly this:
 ${JSON.stringify(fullCard())}
 
 experiment.py must do what the card's method says, in the shortest correct code, use only the card's future_inputs from the forecast days, and use the seed. Fixed values must not be presented as results.
+Everything you need is in this message. Read, search and write only inside this folder, and put temporary files here too: looking at any other path ends the job at once. Do not delete files or run anything that needs approval. There is no data here, so test with a few made-up rows.
 Before you finish, run this check until it exits with 0, and fix what it reports:
 PYTHONPATH=${ROOT} ${PYTHON.join(" ")} -m runner check ${CODE}
 ${extra}`;
