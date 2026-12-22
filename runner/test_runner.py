@@ -170,9 +170,16 @@ def test_parent_rejects_untrusted_output(tmp_path, shared):
     _, future = window_frames(*load_visible("full"), "v1")
     good = future[["series", "date"]].assign(prediction=1.0)
     target = tmp_path / "pred.parquet"
-    (tmp_path / "stats.json").write_text('{"peak_gpu_bytes": 0}')
+    stats = {"peak_gpu_bytes": 0, "peak_ram_bytes": 5}
     good.to_parquet(target)
-    assert read_output(tmp_path, future)[0].equals(good)
+    for name in stats:
+        for value in (-1, 1.5, "1", None):
+            (tmp_path / "stats.json").write_text(json.dumps(stats | {name: value}))
+            with pytest.raises(ValueError, match=name):
+                read_output(tmp_path, future)
+    (tmp_path / "stats.json").write_text(json.dumps(stats))
+    predictions, peaks = read_output(tmp_path, future)
+    assert predictions.equals(good) and peaks == stats
     for bad in (good[1:], good[::-1], good.assign(prediction=-1.0), good.assign(prediction=np.nan)):
         bad.to_parquet(target)
         with pytest.raises(ValueError):
@@ -206,6 +213,7 @@ def test_run_predicts_one_window(tmp_path, shared):
     np.testing.assert_allclose(result.prediction, result.series + pd.to_datetime(result.date).dt.dayofweek / 10)
     report = json.loads((tmp_path / "out/run.json").read_text())
     assert report["series"] == 2 and report["scope"] == "sample" and report["cells"]["v1_1"]["seconds"] > 0
+    assert report["cells"]["v1_1"]["peak_ram_bytes"] > 10_000_000 and report["cells"]["v1_1"]["peak_gpu_bytes"] >= 0
     assert not (tmp_path / "out/heartbeat.json").exists()
 
 

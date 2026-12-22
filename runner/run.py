@@ -95,10 +95,12 @@ def read_output(output, future):
     if not (np.isfinite(prediction).all() and (prediction >= 0).all()):
         raise ValueError("prediction has missing, infinite or negative values")
     with open_untrusted(output / "stats.json") as file:
-        peak = json.loads(file.read(4096))["peak_gpu_bytes"]
-    if type(peak) is not int or peak < 0:
-        raise ValueError("peak_gpu_bytes is not a valid number")
-    return future[keys].assign(prediction=prediction), peak
+        stats = json.loads(file.read(4096))
+    peaks = {name: stats[name] for name in ("peak_gpu_bytes", "peak_ram_bytes")}
+    for name, peak in peaks.items():
+        if type(peak) is not int or peak < 0:
+            raise ValueError(f"{name} is not a valid number")
+    return future[keys].assign(prediction=prediction), peaks
 
 
 def run_cell(experiment, cell, frames, seed, timeout):
@@ -120,11 +122,11 @@ def run_cell(experiment, cell, frames, seed, timeout):
     if code:
         return None, None, f"exit code {code}"
     try:
-        predictions, peak = read_output(cell / "output", frames[1])
+        predictions, peaks = read_output(cell / "output", frames[1])
     except Exception as error:  # untrusted file: any parse failure is a rejection
         return None, None, f"output rejected: {type(error).__name__}: {error}"
     shutil.rmtree(cell / "input")
-    return predictions, {"seconds": seconds, "peak_gpu_bytes": peak}, None
+    return predictions, {"seconds": seconds} | peaks, None
 
 
 def last_lines(path, count=40):

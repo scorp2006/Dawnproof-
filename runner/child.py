@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import random
+import resource
 import sys
 from pathlib import Path
 
@@ -30,6 +31,7 @@ if not (np.isfinite(prediction).all() and (prediction >= 0).all()):
     raise ValueError("prediction has missing, infinite or negative values")
 
 peak = torch.cuda.max_memory_allocated() if torch.cuda.is_available() else 0
-(output / "stats.json").write_text(json.dumps({"peak_gpu_bytes": peak}))
+ram = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024  # KiB on Linux
+(output / "stats.json").write_text(json.dumps({"peak_gpu_bytes": peak, "peak_ram_bytes": ram}))
 result.assign(prediction=prediction).to_parquet(output / "pred.tmp", index=False)
 os.replace(output / "pred.tmp", output / "pred.parquet")
