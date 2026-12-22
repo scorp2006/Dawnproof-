@@ -149,7 +149,7 @@ card.json must hold exactly this:
 ${JSON.stringify(fullCard())}
 
 experiment.py must do what the card's method says, in the shortest correct code, use only the card's future_inputs from the forecast days, and use the seed. Fixed values must not be presented as results.
-Everything you need is in this message. Read, search and write only inside this folder, and put temporary files here too: looking at any other path ends the job at once. Do not delete files or run anything that needs approval. There is no data here, so test with a few made-up rows.
+${scope === "sample" ? `One call of fit_predict on ${rules.scopes.sample} series should take under 45 seconds on 16 CPU threads and one GPU: it is called ${windows.length * seeds.length} times, and other experiments wait for it.\n` : ""}Everything you need is in this message. Read, search and write only inside this folder, and put temporary files here too: looking at any other path ends the job at once. Do not delete files or run anything that needs approval. There is no data here, so test with a few made-up rows.
 Before you finish, run this check until it exits with 0, and fix what it reports:
 cd ${ROOT} && ${PYTHON.join(" ")} -m runner check ${CODE}
 For your own tests use ${PYTHON.join(" ")} in this folder. Never set environment variables in a command.
