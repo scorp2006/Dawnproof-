@@ -122,6 +122,19 @@ describe("engine", { concurrency: 8 }, () => {
     assert.deepEqual([job.waits, job.crashes, job.attempt], [1, 1, 3]);
   });
 
+  test("a try stopped for approval tells the next try why, and three are recorded as blocked", async (t) => {
+    const w = setup(t, { FAKE_TIRION: "blocked,ok" });
+    assert.equal((await w.finish()).outcome, "promoted");
+    const prompts = w.calls("tirion").map((c) => c.argv[c.argv.indexOf("--prompt") + 1]);
+    assert.doesNotMatch(prompts[0], /needs approval: sets a variable/);
+    assert.match(prompts[1], /needs approval: sets a variable/);
+    const b = setup(t, { FAKE_TIRION: "blocked" });
+    const lesson = await b.finish();
+    assert.equal(lesson.outcome, "failed");
+    assert.match(lesson.cause, /^Blocked: needs approval/);
+    assert.equal(b.calls("tirion").length, 3);
+  });
+
   test("a leak is rejected after one repair, and training never starts", async (t) => {
     const w = setup(t, { FAKE_CHECK: "leak" });
     const lesson = await w.finish();

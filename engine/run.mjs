@@ -71,14 +71,20 @@ ${JSON.stringify(fullCard())}
 experiment.py must do what the card's method says, in the shortest correct code, use only the card's future_inputs from the forecast days, and use the seed. Fixed values must not be presented as results.
 Everything you need is in this message. Read, search and write only inside this folder, and put temporary files here too: looking at any other path ends the job at once. Do not delete files or run anything that needs approval. There is no data here, so test with a few made-up rows.
 Before you finish, run this check until it exits with 0, and fix what it reports:
-PYTHONPATH=${ROOT} ${PYTHON.join(" ")} -m runner check ${CODE}
+cd ${ROOT} && ${PYTHON.join(" ")} -m runner check ${CODE}
+For your own tests use ${PYTHON.join(" ")} in this folder. Never set environment variables in a command.
 ${extra}`;
 
 async function tirion(step, name, extra = "") {
   const dir = `${DIR}/tirion/${name}`, result = (n) => `${dir}/result.${n}.json`;
+  const blocked = (n) => { // why attempt n was stopped for an approval that nobody can give at night, or null
+    const line = readText(`${dir}/out.${n}`).split("\n").findLast((l) => l.startsWith('{"type":"approval_denied"'));
+    try { return line ? JSON.parse(line).data.reason : null; } catch { return null; }
+  };
+  const hint = (why) => (why ? `\nYour last try was stopped because it ran something that needs approval: ${why}. Nobody can approve it, so do it another allowed way or leave it out. Files it wrote are still here.` : "");
   const job = await runJob({
     dir, cwd: CODE, limit: 1000, maxCrashes: rules.max_crashes, log: log(step),
-    command: (n) => [...command("DAWNPROOF_TIRION", "tirion"), "-C", CODE, "--prompt", codePrompt(extra), "--mode", "build", "--access", "workspace",
+    command: (n) => [...command("DAWNPROOF_TIRION", "tirion"), "-C", CODE, "--prompt", codePrompt(extra + hint(blocked(n - 1))), "--mode", "build", "--access", "workspace",
       "--shell-sandbox", "required", "--prompt-permission-mode", "fail-on-ask", "--no-memory-auto-save", "--no-subagents",
       "--timeout", "900", "--format", "jsonl", "--result-file", result(n)],
     async verdict({ code, err, n }) {
@@ -97,7 +103,7 @@ async function tirion(step, name, extra = "") {
   let session = null;
   for (const text of [readText(result(job.attempt)), readText(`${dir}/out.${job.attempt}`)]) session ??= text.match(/"session_id"\s*:\s*"([^"]+)"/)?.[1] ?? null;
   save(`${dir}/session.json`, { session_id: session, attempt: job.attempt });
-  return job.status === "done" ? { status: "ok", session_id: session } : { status: "failed", cause: `Tirion failed: ${job.cause}` };
+  return job.status === "done" ? { status: "ok", session_id: session } : { status: "failed", cause: blocked(job.attempt) ? `Blocked: needs approval (${blocked(job.attempt)}). This says nothing about the idea.` : `Tirion failed: ${job.cause}` };
 }
 async function writeCode() {
   mkdirSync(CODE, { recursive: true });

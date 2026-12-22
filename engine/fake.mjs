@@ -12,7 +12,7 @@ const calls = (name) => fs.readFileSync(LOG, "utf8").split("\n").filter(Boolean)
 const begin = (name) => { // logs the call and returns what it should do
   if (process.env.ANTHROPIC_API_KEY) throw new Error("the API key was passed on");
   const plan = (process.env[`FAKE_${name.toUpperCase()}`] ?? "ok").split(","), n = calls(name).length;
-  fs.appendFileSync(LOG, `${JSON.stringify({ name, time: Date.now(), pid: process.pid })}\n`);
+  fs.appendFileSync(LOG, `${JSON.stringify({ name, time: Date.now(), pid: process.pid, argv: process.argv.slice(3) })}\n`);
   return plan[Math.min(n, plan.length - 1)];
 };
 
@@ -34,6 +34,7 @@ const fakes = {
     await sleep(150);
     const result = (o) => fs.writeFileSync(arg("--result-file"), JSON.stringify({ session_id: "sess_fake", ...o }));
     console.log(JSON.stringify({ type: "stream_header", data: { session_id: "sess_fake" } }));
+    if (act === "blocked") { console.log('{"type":"approval_denied","data":{"tool_name":"shell","reason":"sets a variable"}}'); result({ exit_classification: "permission_fail" }); process.exitCode = 1; return; }
     if (act !== "ok") { result({ exit_classification: "failure", error: "refused" }); process.exitCode = 1; return; }
     fs.writeFileSync(`${arg("-C")}/card.json`, arg("--prompt").match(/^\{"id".*\}$/m)[0]);
     fs.writeFileSync(`${arg("-C")}/experiment.py`, "def fit_predict(history, future, seed, workdir): ...\n");
