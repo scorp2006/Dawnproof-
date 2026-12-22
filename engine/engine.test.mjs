@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { resetTime } from "./job.mjs";
+
+const RUN = `${import.meta.dirname}/run.mjs`, FAKE = `${import.meta.dirname}/fake.mjs`;
+const json = (path) => JSON.parse(readFileSync(path, "utf8"));
+const jsonl = (path) => readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const STEPS = ["propose", "write_code", "check", "code_quality", "train", "judge", "record"];
+
+function setup(t, plan = {}) {
+  const root = mkdtempSync(`${tmpdir()}/engine-`), state = `${root}/state`, shared = `${root}/shared`, fakeLog = `${root}/calls.jsonl`;
+  for (const d of ["requests", "verdicts"]) mkdirSync(`${shared}/${d}`, { recursive: true });
+  writeFileSync(fakeLog, "");
+  const fake = (name) => `${process.execPath} ${FAKE} ${name}`;
+  const env = { ...process.env, NIGHTSHIFT_STATE: state, NIGHTSHIFT_SHARED: shared, NIGHTSHIFT_CLAUDE: fake("claude"), NIGHTSHIFT_TIRION: fake("tirion"),
+    NIGHTSHIFT_PYTHON: fake("python"), NIGHTSHIFT_WAITS_MS: "100", ANTHROPIC_API_KEY: "must-not-be-passed-on", FAKE_LOG: fakeLog, ...plan };
+  const judge = spawn(process.execPath, [FAKE, "judge"], { env: { ...env, ANTHROPIC_API_KEY: "" }, stdio: "inherit" });
+  const w = {
+    dir: `${state}/experiments/e1`, state,
+    engine(...extra) {
+      const c = spawn(process.execPath, ["--import", FAKE, RUN, "--id", "e1", "--scope", "sample", ...extra], { env, stdio: ["ignore", "ignore", "pipe"] });
+      let err = "";
+      c.stderr.on("data", (d) => { err += d; });
+      w.running = c;
+      c.done = new Promise((r) => c.on("close", (code, signal) => r({ code, signal, err })));
+      return c;
+    },
+    async finish(...extra) { const r = await w.engine(...extra).done; assert.equal(r.code, 0, r.err); return w.lesson(); },
+    lesson() { const l = jsonl(`${state}/lessons.jsonl`); assert.equal(l.length, 1); return l[0]; },
+    calls: (name) => jsonl(fakeLog).filter((c) => c.name === name),
+    counts: () => Object.fromEntries(["claude", "tirion", "check", "run", "judge"].map((n) => [n, w.calls(n).length])),
+    kills: () => readFileSync(`${fakeLog}.kills`, "utf8").split("\n").filter(Boolean),
+  };
+  t.after(async () => { w.running?.kill("SIGKILL"); judge.kill("SIGKILL"); await sleep(50); rmSync(root, { recursive: true, force: true }); });
+  return w;
+}
+async function until(what) {
+  for (let i = 0; i < 1000; i++) { const v = what(); if (v) return v; await sleep(20); }
+  throw new Error(`timed out waiting for ${what}`);
+}
+const ONCE = { claude: 1, tirion: 1, check: 1, run: 1, judge: 1 };
+
+describe("engine", { concurrency: 8 }, () => {
+  test("promoted, after one reply with the wrong shape; a rerun changes nothing", async (t) => {
+    const w = setup(t, { FAKE_CLAUDE: "shape,ok" });
+    const lesson = await w.finish();
+    assert.equal(lesson.outcome, "promoted");
+    assert.equal(lesson.scores.gain, 0.1);
+    assert.match(readFileSync(`${w.state}/claude/e1-propose/in.2`, "utf8"), /exactly the keys/);
+    assert.equal(json(`${w.dir}/code_quality.json`).status, "not run");
+    assert.equal(json(`${w.dir}/tirion/write/session.json`).session_id, "sess_fake");
+    assert.deepEqual(await w.finish(), lesson);
+    assert.deepEqual(w.counts(), { ...ONCE, claude: 2 });
+  });
+
+  test("not better, with a card from a file and one engine at a time", async (t) => {
+    const w = setup(t, { FAKE_JUDGE: "worse" });
+    const card = `${w.state}-card.json`;
+    writeFileSync(card, JSON.stringify({ idea: "i", reason: "r", method: "m", future_inputs: ["date"] }));
+    const first = w.engine("--card", card);
+    await until(() => w.calls("tirion").length);
+    const second = await w.engine("--card", card).done;
+    assert.match(second.err, /Another engine/);
+    assert.equal((await first.done).code, 0);
+    assert.equal(w.lesson().outcome, "not better");
+    assert.deepEqual(w.counts(), { ...ONCE, claude: 0 });
+  });
+
+  for (const step of STEPS) test(`kill -9 at every write and launch of ${step}`, async (t) => {
+    const w = setup(t, { KILL_STEP: step });
+    let r;
+    do r = await w.engine().done; while (r.signal === "SIGKILL");
+    assert.equal(r.code, 0, r.err);
+    assert.equal(w.lesson().outcome, "promoted");
+    assert.deepEqual(w.counts(), ONCE);
+    const jobs = ["propose", "write_code", "check", "train"].includes(step);
+    for (const p of ["event started", `before ${step}.json`, `after ${step}.json`, ...(jobs ? ["before launch", "after launch", "before job.json"] : [])]) assert.ok(w.kills().includes(p), p);
+  });
+
+  test("a job that always crashes, with the engine killed each time, is launched 3 times", async (t) => {
+    const w = setup(t, { FAKE_RUN: "crash" });
+    for (let n = 1; n <= 3; n++) {
+      const e = w.engine();
+      await until(() => w.calls("run").length === n);
+      e.kill("SIGKILL");
+      await e.done;
+      if (n === 2) process.kill(-json(`${w.dir}/train/pid.2`).pid, "SIGKILL"); // engine and job die together
+    }
+    const lesson = await w.finish();
+    assert.equal(lesson.outcome, "failed");
+    assert.match(lesson.cause, /exit code 1\nboom: out of memory/);
+    await w.finish();
+    assert.deepEqual(w.counts(), { ...ONCE, run: 3, judge: 0 });
+  });
+
+  test("an unavailable Claude means waiting, also over a restart", async (t) => {
+    const w = setup(t, { FAKE_CLAUDE: "limit,garbage,empty,hang,ok", NIGHTSHIFT_CLAUDE_TIMEOUT: "1", NIGHTSHIFT_WAITS_MS: "2500,100" });
+    const file = `${w.state}/claude/e1-propose/job.json`;
+    const e = w.engine();
+    const at = await until(() => existsSync(file) && json(file).retry_at);
+    e.kill("SIGKILL");
+    await e.done;
+    const again = w.engine();
+    await sleep(800);
+    assert.equal(json(file).retry_at, at);
+    assert.equal((await again.done).code, 0);
+    assert.ok(w.calls("claude")[1].time >= Date.parse(at));
+    assert.equal(w.lesson().outcome, "promoted");
+    assert.deepEqual(w.counts(), { ...ONCE, claude: 5 });
+    assert.equal(json(file).crashes, 0);
+    assert.equal(readdirSync(`${w.state}/claude`).filter((f) => f.endsWith(".txt")).length, 4);
+  });
+
+  test("Tirion failing because Claude is unavailable is a wait, other failures are crashes", async (t) => {
+    const w = setup(t, { FAKE_TIRION: "fail,fail,ok", FAKE_CLAUDE: "ok,limit,ok" });
+    assert.equal((await w.finish()).outcome, "promoted");
+    const job = json(`${w.dir}/tirion/write/job.json`);
+    assert.deepEqual([job.waits, job.crashes, job.attempt], [1, 1, 3]);
+  });
+
+  test("a leak is rejected after one repair, and training never starts", async (t) => {
+    const w = setup(t, { FAKE_CHECK: "leak" });
+    const lesson = await w.finish();
+    assert.equal(lesson.outcome, "rejected");
+    assert.match(lesson.cause, /uses future sales/);
+    assert.equal(json(`${w.dir}/train.json`).status, "skipped");
+    assert.deepEqual(w.counts(), { claude: 1, tirion: 2, check: 2, run: 0, judge: 0 });
+  });
+
+  test("reset times are used only when they are clear", () => {
+    const now = Date.parse("2026-01-10T10:00:00Z"), at = (s) => { const t = resetTime(s, now); return t && new Date(t).toISOString(); };
+    assert.equal(at("limit hit, resets 3am (Asia/Kolkata)"), "2026-01-10T21:30:00.000Z");
+    assert.equal(at('{"resets_at":"2026-01-11T00:00:00Z"}'), "2026-01-11T00:00:00.000Z");
+    assert.equal(at(`limit reached|${now / 1000 + 60}`), "2026-01-10T10:01:00.000Z");
+    for (const s of ["resets 2026-01-20T00:00:00Z", "resets 2026-01-09T00:00:00Z", "resets soon", "resets 3am (Not/AZone)", "resets 9:59am (UTC)", "at 3am"]) assert.equal(at(s), null, s);
+  });
+});

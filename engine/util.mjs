@@ -1,0 +1,38 @@
+// Paths, atomic files and the event log.
+import { createHash } from "node:crypto";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, resolve } from "node:path";
+
+export const ROOT = resolve(import.meta.dirname, "..");
+export const STATE = resolve(process.env.NIGHTSHIFT_STATE ?? `${homedir()}/state`);
+export const SHARED = resolve(process.env.NIGHTSHIFT_SHARED ?? "/srv/nightshift");
+export const rules = JSON.parse(readFileSync(`${ROOT}/rules.json`, "utf8"));
+export const command = (name, fallback) => (process.env[name] ?? fallback).split(" ");
+
+export const childEnv = () => {
+  const env = { ...process.env, NIGHTSHIFT_STATE: STATE };
+  delete env.ANTHROPIC_API_KEY; // the plan sign-in only, never a billed key
+  return env;
+};
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+export const readText = (path) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+export const readJson = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined);
+
+export function flush(path) { // works for files and folders
+  const fd = openSync(path, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+export function save(path, value) { // on disk completely, or not at all
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.tmp`, typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`);
+  flush(`${path}.tmp`);
+  renameSync(`${path}.tmp`, path);
+  flush(dirname(path));
+  return value;
+}
+export function event(experiment, step, name, detail = null) {
+  mkdirSync(STATE, { recursive: true });
+  appendFileSync(`${STATE}/events.jsonl`, `${JSON.stringify({ time: new Date().toISOString(), experiment, step, event: name, detail })}\n`);
+}
