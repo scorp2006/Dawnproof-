@@ -63,8 +63,12 @@ describe("engine", { concurrency: 8 }, () => {
     writeFileSync(card, JSON.stringify({ idea: "i", reason: "r", method: "m", future_inputs: ["date"] }));
     const first = w.engine("--card", card);
     await until(() => w.calls("tirion").length);
-    const second = await w.engine("--card", card).done;
-    assert.match(second.err, /Another engine/);
+    first.kill("SIGSTOP"); // it keeps its locks, and cannot finish while the others start
+    for (const extra of [[], ["--stage", "prepare"], ["--stage", "finish"]]) {
+      const second = await w.engine("--card", card, ...extra).done;
+      assert.match(second.err, /Another engine/);
+    }
+    first.kill("SIGCONT");
     assert.equal((await first.done).code, 0);
     assert.equal(w.lesson().outcome, "not better");
     assert.deepEqual(w.counts(), { ...ONCE, claude: 0 });

@@ -1,4 +1,5 @@
 // Tests only. Stand-ins: `node fake.mjs claude|tirion|python|judge ...`. FAKE_<NAME> lists what each call does, the last one repeats.
+// Loaded into run.mjs with --import, it makes the run named by FAKE_BROKEN=<id>:<stage> exit with an error at once.
 // Loaded into the engine with --import, it kills the engine with SIGKILL at every write and launch of step KILL_STEP.
 import { spawn } from "node:child_process";
 import cp from "node:child_process";
@@ -23,7 +24,9 @@ const fakes = {
     for await (const c of process.stdin) prompt += c;
     await sleep(150);
     const say = (result, is_error = false) => { console.log(JSON.stringify({ type: "result", subtype: "success", is_error, result })); process.exitCode = Number(is_error); };
-    if (act === "ok") say('```json\n{"idea":"weekly lag","reason":"sales repeat","method":"mean of lags","future_inputs":["series","date"]}\n```');
+    const card = (n) => say(`\`\`\`json\n${JSON.stringify({ idea: `weekly lag ${n}`, reason: "sales repeat", method: `mean of ${n} lags`, family: "statistical", future_inputs: ["series", "date"] })}\n\`\`\``);
+    if (act === "ok") card(calls("claude").length);
+    else if (act === "repeat") card(1);
     else if (act === "shape") say('{"idea":"weekly lag"}');
     else if (act === "limit") say("You have used everything for now, come back later", true);
     else if (act === "garbage") console.log("<html>502</html>");
@@ -35,9 +38,10 @@ const fakes = {
     const result = (o) => fs.writeFileSync(arg("--result-file"), JSON.stringify({ session_id: "sess_fake", ...o }));
     console.log(JSON.stringify({ type: "stream_header", data: { session_id: "sess_fake" } }));
     if (act === "blocked") { console.log('{"type":"approval_denied","data":{"tool_name":"shell","reason":"sets a variable"}}'); result({ exit_classification: "permission_fail" }); process.exitCode = 1; return; }
-    if (act !== "ok") { result({ exit_classification: "failure", error: "refused" }); process.exitCode = 1; return; }
+    if (act !== "ok" && act !== "same") { result({ exit_classification: "failure", error: "refused" }); process.exitCode = 1; return; }
     fs.writeFileSync(`${arg("-C")}/card.json`, arg("--prompt").match(/^\{"id".*\}$/m)[0]);
-    fs.writeFileSync(`${arg("-C")}/experiment.py`, "def fit_predict(history, future, seed, workdir): ...\n");
+    const tag = act === "same" ? "same" : JSON.parse(fs.readFileSync(`${arg("-C")}/card.json`)).id;
+    fs.writeFileSync(`${arg("-C")}/experiment.py`, `def fit_predict(history, future, seed, workdir): ...  # ${tag}\n`);
     result({ exit_classification: "success" });
   },
   async python([, , verb, dir, ...rest]) { // -m runner check|run <dir>
@@ -53,7 +57,7 @@ const fakes = {
     const list = (k) => { const a = rest.slice(rest.indexOf(k) + 1), end = a.findIndex((x) => x.startsWith("--")); return end < 0 ? a : a.slice(0, end); };
     fs.mkdirSync(out, { recursive: true });
     for (const w of list("--windows")) for (const s of list("--seeds")) fs.writeFileSync(`${out}/pred_${w}_${s}.parquet`, "fake");
-    fs.writeFileSync(`${out}/run.json`, "{}");
+    fs.writeFileSync(`${out}/run.json`, JSON.stringify({ cells: { v1_1: { seconds: 1, peak_ram_bytes: 2e9, peak_gpu_bytes: 1e9 } } }));
   },
   async judge() {
     const parent = process.ppid;
@@ -86,7 +90,7 @@ function killer() {
     if (e) die(`event ${e.event}`);
   };
   fs.renameSync = (from, to) => {
-    if (to.endsWith("heartbeat.json")) return renameSync(from, to);
+    if (basename(to).startsWith("heartbeat")) return renameSync(from, to);
     die(`before ${basename(to)}`); renameSync(from, to); die(`after ${basename(to)}`);
   };
   cp.spawn = (...a) => { die("before launch"); const c = realSpawn(...a); die("after launch"); return c; };
@@ -95,3 +99,11 @@ function killer() {
 
 if (process.argv[1] === import.meta.filename) await fakes[process.argv[2]](process.argv.slice(3));
 else if (process.env.KILL_STEP) killer();
+else if (process.env.FAKE_BROKEN) {
+  const arg = (k) => process.argv[process.argv.indexOf(k) + 1];
+  if (`${arg("--id")}:${arg("--stage")}` === process.env.FAKE_BROKEN) {
+    begin("broken");
+    console.error("boom: broken child");
+    process.exit(1);
+  }
+}

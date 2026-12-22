@@ -22,7 +22,7 @@ put pid "{\\"pid\\":$$,\\"start\\":\\"\${s[19]}\\"}" || exit 1
 (cd "$cwd" && exec setpriv --pdeathsig KILL timeout -k 5 "$limit" setpriv --pdeathsig KILL "$@") <in.$n >out.$n 2>err.$n 9>&-
 put exit $?`;
 
-const started = (pid) => { // the start time of a live process
+export const started = (pid) => { // the start time of a live process
   try {
     const s = readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").at(-1).split(" ");
     return s[0] === "Z" ? null : s[19];
