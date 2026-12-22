@@ -10,8 +10,10 @@ export const SHARED = resolve(process.env.DAWNPROOF_SHARED ?? "/srv/dawnproof");
 export const rules = JSON.parse(readFileSync(`${ROOT}/rules.json`, "utf8"));
 export const command = (name, fallback) => (process.env[name] ?? fallback).split(" ");
 
+// Children look up programs here only: Claude Code and Tirion are in the user's own folder.
+const PATH = `${homedir()}/.local/bin:/usr/local/bin:/usr/bin:/bin`;
 export const childEnv = () => {
-  const env = { ...process.env, DAWNPROOF_STATE: STATE };
+  const env = { ...process.env, PATH, DAWNPROOF_STATE: STATE };
   delete env.ANTHROPIC_API_KEY; // the plan sign-in only, never a billed key
   return env;
 };

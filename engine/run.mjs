@@ -2,18 +2,22 @@
 // One experiment as a durable Omega workflow per stage. Run the same command again after a crash and it continues.
 import { SqliteWorkflowRunStore, createOmega, createWorkflowCheckpointer, defineWorkflow, inputStep, outputStep, tool, toolStep, workflowEdge } from "@future-agi/omega-core";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { ask, unavailable } from "./claude.mjs";
 import { runJob } from "./job.mjs";
-import { ROOT, SHARED, STAGES, STATE, command, ended as endedOf, event, experiments, flush, output as outputOf, readJson, readText, rules, save, sha256, sleep } from "./util.mjs";
+import { ROOT, SHARED, STAGES, STATE, childEnv, command, ended as endedOf, event, experiments, flush, output as outputOf, readJson, readText, rules, save, sha256, sleep } from "./util.mjs";
 
 const { values: args } = parseArgs({ options: { id: { type: "string" }, scope: { type: "string" }, stage: { type: "string" }, card: { type: "string" } } });
-const { id, scope, stage } = args;
-if (stage !== undefined && !Object.hasOwn(STAGES, stage)) throw new Error("--stage must be prepare or finish");
-if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id ?? "")) throw new Error("--id needs 1 to 64 characters from a-z, 0-9 and -");
-if (!Object.hasOwn(rules.scopes, scope ?? "")) throw new Error(`--scope must be one of ${Object.keys(rules.scopes).join(", ")}`);
+// Paths are built only from these checked values, never from the arguments themselves.
+const id = /^[a-z0-9][a-z0-9-]{0,63}$/.exec(args.id ?? "")?.[0];
+const scope = Object.keys(rules.scopes).find((s) => s === args.scope), stage = Object.keys(STAGES).find((s) => s === args.stage);
+if (args.stage !== undefined && !stage) throw new Error("--stage must be prepare or finish");
+if (!id) throw new Error("--id needs 1 to 64 characters from a-z, 0-9 and -");
+if (!scope) throw new Error(`--scope must be one of ${Object.keys(rules.scopes).join(", ")}`);
+const CARD = args.card === undefined ? undefined : realpathSync(args.card);
+if (CARD && !statSync(CARD).isFile()) throw new Error("--card must be a regular file");
 
 const DIR = `${STATE}/experiments/${id}`, CODE = `${DIR}/code`, RUN = `${DIR}/run`, LESSONS = `${STATE}/lessons.jsonl`;
 const PYTHON = command("DAWNPROOF_PYTHON", `${ROOT}/.venv/bin/python`);
@@ -23,10 +27,16 @@ const lines = (path) => readText(path).split("\n").filter(Boolean).map((l) => JS
 
 // ---- 1. propose
 const FAMILIES = ["lightgbm", "deep", "statistical", "combination"];
-function checkCard(card, needsFamily) { // cards from before have no family
-  const keys = [...(needsFamily || card?.family !== undefined ? ["family"] : []), "future_inputs", "idea", "method", "reason"];
-  if (!isDeepStrictEqual(Object.keys(card ?? {}).sort(), keys)) throw new Error(`The object must have exactly the keys ${keys.join(", ")}.`);
-  for (const k of ["idea", "reason", "method"]) if (typeof card[k] !== "string" || !card[k].trim()) throw new Error(`"${k}" must be a text that is not empty.`);
+const findings = () => readJson(`${STATE}/findings.json`) ?? [];
+const usable = () => findings().filter((f) => ["held", "unclear"].includes(f.verdict)).map((f) => f.id);
+const byName = (a, b) => a.localeCompare(b);
+function checkCard(card, fromClaude) { // cards from before have no family and no finding
+  const ids = usable(), linked = fromClaude ? ids.length > 0 : card?.finding !== undefined || card?.finding_use !== undefined;
+  const texts = ["idea", "reason", "method", ...(linked ? ["finding", "finding_use"] : [])];
+  const keys = [...texts, "future_inputs", ...(fromClaude || card?.family !== undefined ? ["family"] : [])].sort(byName);
+  if (!isDeepStrictEqual(Object.keys(card ?? {}).sort(byName), keys)) throw new Error(`The object must have exactly the keys ${keys.join(", ")}.`);
+  for (const k of texts) if (typeof card[k] !== "string" || !card[k].trim()) throw new Error(`"${k}" must be a text that is not empty.`);
+  if (linked && ids.length && !ids.includes(card.finding)) throw new Error(`"finding" must be one of ${ids.join(", ")}.`);
   if (keys.includes("family") && !FAMILIES.includes(card.family)) throw new Error(`"family" must be one of ${FAMILIES.join(", ")}.`);
   const cols = card.future_inputs;
   if (!Array.isArray(cols) || new Set(cols).size !== cols.length) throw new Error('"future_inputs" must be a list without repeats.');
@@ -65,12 +75,26 @@ ${scored.slice(0, 30).map((l) => `${l.id} ${l.family ?? "unknown"} ${l.scores.me
   }
   return text;
 }
+function findingsText() {
+  const all = findings();
+  if (!all.length) return "No findings about the shops are saved.";
+  const used = lines(LESSONS).filter((l) => l.scores).map((l) => l.finding);
+  const effect = (numbers) => Object.fromEntries(Object.entries(numbers).filter(([k]) => /^(effect|interval_95)_/.test(k)));
+  const list = all.map((f) => JSON.stringify({ id: f.id, question: f.question, verdict: f.verdict, experiments_that_used_it: used.filter((u) => u === f.id).length,
+    first_period: effect(f.evidence), later_period: effect(f.holdout), caution: f.caution })).join("\n");
+  const how = usable().length
+    ? 'Build the idea on one finding: "finding" is the id of one with the verdict "held" or "unclear", and "finding_use" is one sentence on what it suggests the model should do. Prefer findings that no experiment has used yet.'
+    : 'None of them has the verdict "held" or "unclear", so build on none and give no "finding".';
+  return `Findings about the shops. ${how}
+They describe the past. The rules on what is known for the forecast days do not change: a finding about discount or weather can only be used through history.
+${list}`;
+}
 async function propose() {
-  if (args.card) return { status: "ok", scope, source: "file", card: cardFrom(args.card) };
+  if (CARD) return { status: "ok", scope, source: "file", card: cardFrom(CARD) };
   const card = await ask({
     dir: `${STATE}/claude/${id}-propose`, log: log("propose"),
-    validate: (s) => refuseRepeat(checkCard(JSON.parse(s.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "")), true)),
-    instructions: 'You plan forecasting experiments. Reply with only one JSON object: {"idea": string, "reason": string, "method": string, "family": "lightgbm"|"deep"|"statistical"|"combination", "future_inputs": [column names]}',
+    validate: (s) => refuseRepeat(checkCard(JSON.parse(s.trim().replace(/^```(?:json)?/, "").replace(/```$/, "").trim()), true)),
+    instructions: `You plan forecasting experiments. Reply with only one JSON object: {"idea": string, "reason": string, "method": string, "family": "lightgbm"|"deep"|"statistical"|"combination", "future_inputs": [column names]${usable().length ? ', "finding": string, "finding_use": string' : ""}}`,
     prompt: `Propose one new experiment that could beat the current best.
 
 Task: forecast daily sales of each store-product series for the next ${rules.horizon_days} days. The score is WAPE over days without stock-outs, lower is better. A model is promoted only if its gain is larger than the noise over ${windows.length} time windows and ${seeds.length} seeds. It runs offline on one machine with one GPU, with numpy, pandas, lightgbm, sklearn and torch.
@@ -80,6 +104,8 @@ Using sales, stock-out hours, weather, discount or activity of the forecast days
 "method" must be concrete enough for a programmer to write it: features, model, training target, how the seed is used.
 The machine has 16 CPU threads, 15 GB of main memory and one NVIDIA GPU. An experiment has ${windows.length * seeds.length} training runs of at most 30 minutes each, and full scope (${rules.scopes.full} series) is ${rules.scopes.full / rules.scopes.sample} times larger than sample (${rules.scopes.sample} series).
 An idea or method that was already used is refused.
+
+${findingsText()}
 
 Scope: ${scope} (${rules.scopes[scope]} series)
 Current best: ${readText(`${SHARED}/verdicts/best_${scope}.json`).trim() || "none yet"}
@@ -140,7 +166,7 @@ async function tirion(step, name, extra = "") {
 }
 async function writeCode() {
   mkdirSync(CODE, { recursive: true });
-  execFileSync("git", ["init", "-q", CODE], { stdio: "ignore" });
+  execFileSync("/usr/bin/git", ["init", "-q", CODE], { stdio: "ignore", env: childEnv() });
   const result = await tirion("write_code", "write"), code = (x) => `${STATE}/experiments/${x}/code/experiment.py`;
   if (result.status !== "ok" || !existsSync(code(id))) return result;
   const hash = sha256(code(id));
@@ -209,10 +235,10 @@ async function judge() {
 function record() {
   const old = lines(LESSONS), known = old.find((l) => l.id === id);
   if (known) return { status: "ok", lesson: known };
-  const { verdict: v, outcome: scored } = output("judge") ?? {}, { idea = null, method = null, family } = output("propose")?.card ?? {}, bad = ended();
+  const { verdict: v, outcome: scored } = output("judge") ?? {}, { idea = null, method = null, family, finding } = output("propose")?.card ?? {}, bad = ended();
   const outcome = bad?.status ?? scored;
   const lesson = {
-    id, time: new Date().toISOString(), idea, method, family, scope, outcome,
+    id, time: new Date().toISOString(), idea, method, family, finding, scope, outcome,
     scores: v?.status === "scored" ? { mean: v.mean, best_before: v.best_before, gain: v.gain, noise: v.noise } : null,
     cause: bad?.cause ?? `Gain ${v.gain} against noise ${v.noise}`,
     sha256: { code: existsSync(`${CODE}/experiment.py`) ? sha256(`${CODE}/experiment.py`) : null, rules: sha256(`${ROOT}/rules.json`) },
@@ -255,7 +281,7 @@ try { for (const lock of locks) lock.exec("BEGIN EXCLUSIVE"); } catch {
 }
 if (stage === "finish" && !output("code_quality") && !ended()) throw new Error(`Experiment ${id} is not prepared`);
 if (output("propose")?.scope && output("propose").scope !== scope) throw new Error(`Experiment ${id} was started with scope ${output("propose").scope}`);
-if (args.card && !output("propose")) cardFrom(args.card); // a bad card stops here, before anything is saved
+if (CARD && !output("propose")) cardFrom(CARD); // a bad card stops here, before anything is saved
 
 const beat = () => lanes.forEach((l) => save(`${STATE}/heartbeat-${l}.json`, { time: new Date().toISOString(), pid: process.pid, experiment: id, step: current }));
 beat();
@@ -275,5 +301,8 @@ const store = await SqliteWorkflowRunStore.open(`${STATE}/omega.sqlite`);
 const run = await createOmega().runWorkflow(workflow, {}, { threadId: [id, stage].filter(Boolean).join("-"), checkpointer: createWorkflowCheckpointer({ store }) });
 store.close();
 if (run.status !== "succeeded") throw new Error(`Workflow ${run.status}: ${JSON.stringify(run.error ?? run.steps?.at(-1))}`);
-if (stage !== "prepare") console.log(JSON.stringify(output("record").lesson));
+if (stage !== "prepare") { // a lesson's texts may name details of this machine, so they stay in the file
+  const { outcome, scores } = output("record").lesson;
+  console.log(JSON.stringify({ id, outcome, mean: scores?.mean ?? null }));
+}
 process.exit(0);

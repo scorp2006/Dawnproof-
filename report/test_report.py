@@ -76,6 +76,19 @@ def test_empty_state_builds(tmp_path):
     assert "<!doctype html>" in (tmp_path / "report/report.html").read_text()
 
 
+def test_findings_list_their_experiments(tmp_path):
+    card = {"question": "Q?", "verdict": "held", "idea": "i", "evidence": {}, "holdout": {}, "experiment": "t",
+            "caution": "c"}
+    (tmp_path / "findings.json").write_text(json.dumps([card | {"id": "holiday"}, card | {"id": "rain"}]))
+    lesson = {"id": "e1", "scope": "sample", "idea": "lags", "finding": "holiday", "outcome": "promoted",
+              "scores": {"mean": {"wape_clean": 0.5}, "gain": 0.1}}
+    (tmp_path / "lessons.jsonl").write_text(json.dumps(lesson) + "\n")
+    run(tmp_path, "build")
+    text = (tmp_path / "report/report.md").read_text()
+    assert "| e1 | sample | lags | 0.5000 | 0.1000 | yes |" in text
+    assert text.count("No experiment used this finding yet.") == 1
+
+
 def test_escaping_and_planted_lines(tmp_path):
     scores = {"mean": {"wape_clean": 0.5}, "gain": 0.1, "noise": 0.01,
               "best_before": {"experiment": "last_week", "wape_clean": 0.6}}

@@ -58,7 +58,8 @@ test("empty state", async () => {
 });
 
 test("a running experiment, with half-written files", async () => {
-  put(`${STATE}/experiments/e1/propose.json`, { status: "ok", scope: "sample", card: { idea: "<img src=x onerror=alert(1)>" } });
+  put(`${STATE}/experiments/e1/propose.json`, { status: "ok", scope: "sample", card: { idea: "<img src=x onerror=alert(1)>", finding: "holiday" } });
+  put(`${STATE}/findings.json`, [{ id: "holiday", question: "What is the holiday effect?" }]);
   for (const step of ["write_code", "check", "code_quality"]) put(`${STATE}/experiments/e1/${step}.json`, { status: "ok" });
   put(`${STATE}/experiments/e1/judge.json`, '{"status":');
   for (const name of ["pred_v1_1", "pred_v1_2", "pred_hidden_1"]) put(`${STATE}/experiments/e1/run/${name}.parquet`, "x");
@@ -72,6 +73,7 @@ test("a running experiment, with half-written files", async () => {
   assert.equal(s.status, "working");
   const [x] = s.experiments;
   assert.equal(x.idea, "<img src=x onerror=alert(1)>");
+  assert.equal(x.question, "What is the holiday effect?");
   assert.deepEqual(x.runs, { done: 2, total: 6 });
   assert.deepEqual(x.steps.map((step) => step.status), ["ok", "ok", "ok", "ok", "running", "not finished", "not finished"]);
   assert.equal(s.events.length, 1);
@@ -107,6 +109,15 @@ test("planted events are labelled and only the end of a long log is read", async
   assert.equal(events.length, 40);
   assert.deepEqual([events[0].kind, events[0].planted, events[1].kind, events[1].planted], ["wait", false, "problem", true]);
   assert.match(events[1].text, /^Crash:/);
+});
+
+test("a loop that finished in time is finished, with prepared experiments left over", async () => {
+  put(`${STATE}/experiments/e1/code_quality.json`, { status: "not run" });
+  put(`${STATE}/events.jsonl`, `${JSON.stringify({ time: ago(1), experiment: null, step: "loop", event: "finished" })}\n`);
+  assert.notEqual((await state()).status, "finished"); // the end time has not passed
+  put(`${STATE}/loop.json`, { end: ago(10) });
+  const s = await state();
+  assert.deepEqual([s.status, s.left], ["finished", 1]);
 });
 
 test("wrong host, POST and other paths are refused", async () => {

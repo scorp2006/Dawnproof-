@@ -37,7 +37,7 @@ function alive(s) {
     "not started": "No run has been saved yet.",
     working: "Working.",
     waiting: `Waiting for Claude. Next try: ${when(s.retry_at)}.`,
-    finished: "Finished.",
+    finished: s.left ? `Finished. Prepared experiments left untrained: ${s.left}.` : "Finished.",
     stopped: "Stopped: an experiment is unfinished and nothing has reported for over 90 seconds.",
   }[s.status];
   $("status").className = s.status;
@@ -54,6 +54,7 @@ function alive(s) {
 const now = (experiments) => (experiments.length ? experiments.map((x) => el("article", null, {}, [
   el("h3", `${x.id} (${x.scope} scope)`),
   el("p", x.idea || "No idea saved yet."),
+  ...(x.question ? [el("p", `Finding: ${x.question}`)] : []),
   table(`Steps of ${x.id}`, ["step", "status"], x.steps.map((step) => [
     step.name.replaceAll("_", " "),
     step.name === "train" && step.status !== "skipped" ? `${step.status}, ${x.runs.done} of ${x.runs.total} runs done` : step.status,

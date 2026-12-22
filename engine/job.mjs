@@ -34,7 +34,7 @@ export function resetTime(text, now = Date.now()) {
   const at = String.raw`reset\w*\W+(?:at\W+)?`;
   const iso = text.match(new RegExp(`${at}(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?(?:Z|[+-]\\d\\d:\\d\\d))`, "i"));
   const epoch = text.match(new RegExp(`(?:${at}|\\|)(\\d{10})\\b`, "i"));
-  let time = iso ? Date.parse(iso[1]) : epoch ? epoch[1] * 1000 : NaN;
+  let time = iso ? Date.parse(iso[1]) : epoch ? epoch[1] * 1000 : Number.NaN;
   const clock = text.match(new RegExp(`${at}(\\d{1,2})(?::(\\d\\d))?\\s*([ap]m)\\b(?:\\s*\\(([\\w/+-]+)\\))?`, "i"));
   if (Number.isNaN(time) && clock && clock[1] >= 1 && clock[1] <= 12) {
     const want = `${String((clock[1] % 12) + (/p/i.test(clock[3]) ? 12 : 0)).padStart(2, "0")}:${clock[2] ?? "00"}`;
@@ -69,7 +69,7 @@ export async function runJob({ dir, cwd, command, input = () => "", limit = 0, m
       while (Date.now() < Date.parse(s.retry_at ?? 0)) await sleep(Math.min(1000, Date.parse(s.retry_at) - Date.now()));
       save(path("in"), input(s.note));
       log("launching", { attempt: n });
-      const c = spawn("bash", ["-c", WRAPPER, "job", dir, String(n), String(limit), cwd, ...command(n)], { detached: true, stdio: "ignore", env: childEnv() });
+      const c = spawn("/usr/bin/bash", ["-c", WRAPPER, "job", dir, String(n), String(limit), cwd, ...command(n)], { detached: true, stdio: "ignore", env: childEnv() });
       let ended = false;
       c.on("exit", () => { ended = true; }).on("error", () => { ended = true; }).unref();
       while (!existsSync(path("pid"))) {

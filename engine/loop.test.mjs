@@ -99,6 +99,8 @@ describe("loop", { concurrency: 8 }, () => {
 
   test("a promoted sample experiment is followed by its full version with the same code", async (t) => {
     const w = setup(t, { FAKE_CLAUDE: "ok,limit", FAKE_JUDGE: "ok,worse" });
+    mkdirSync(w.state, { recursive: true });
+    writeFileSync(`${w.state}/findings.json`, JSON.stringify([{ id: "holiday", question: "q", verdict: "held", caution: "c", evidence: {}, holdout: {} }]));
     w.loop(60);
     await until(() => w.lessons().length === 2);
     assert.equal(w.lesson("e1").outcome, "promoted");
@@ -107,6 +109,7 @@ describe("loop", { concurrency: 8 }, () => {
     assert.equal(code("e1-full"), code("e1"));
     assert.deepEqual(json(w.file("e1-full", "code/card.json")), { ...json(w.file("e1", "code/card.json")), id: "e1-full", scope: "full" });
     assert.equal(json(w.file("e1-full", "propose.json")).source, "promoted from e1");
+    assert.equal(w.lesson("e1-full").finding, "holiday");
     assert.equal(w.calls("tirion").length, 1);
     assert.equal(w.calls("check").length, 2);
     assert.deepEqual(w.trained(), ["e1", "e1-full"]);

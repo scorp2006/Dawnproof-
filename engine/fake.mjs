@@ -24,8 +24,12 @@ const fakes = {
     for await (const c of process.stdin) prompt += c;
     await sleep(150);
     const say = (result, is_error = false) => { console.log(JSON.stringify({ type: "result", subtype: "success", is_error, result })); process.exitCode = Number(is_error); };
-    const card = (n) => say(`\`\`\`json\n${JSON.stringify({ idea: `weekly lag ${n}`, reason: "sales repeat", method: `mean of ${n} lags`, family: "statistical", future_inputs: ["series", "date"] })}\n\`\`\``);
+    const found = prompt.match(/^\{"id":"([^"]+)".*"verdict":"(?:held|unclear)"/m)?.[1];
+    const card = (n, finding = found, pad = "") => say(`\`\`\`json\n${JSON.stringify({ idea: `weekly lag ${n}`, reason: "sales repeat", method: `mean of ${n} lags`, family: "statistical", future_inputs: ["series", "date"],
+      ...(finding && { finding, finding_use: "use the pattern" }) }).replace("{", `{${pad}`)}\n\`\`\``);
     if (act === "ok") card(calls("claude").length);
+    else if (act === "failedfinding") card(1, "weekday");
+    else if (act === "long") card(1, found, " ".repeat(200_000));
     else if (act === "repeat") card(1);
     else if (act === "shape") say('{"idea":"weekly lag"}');
     else if (act === "limit") say("You have used everything for now, come back later", true);

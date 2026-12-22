@@ -22,7 +22,7 @@ function setup(t, plan = {}) {
   const w = {
     dir: `${state}/experiments/e1`, state,
     engine(...extra) {
-      const c = spawn(process.execPath, ["--import", FAKE, RUN, "--id", "e1", "--scope", "sample", ...extra], { env, stdio: ["ignore", "ignore", "pipe"] });
+      const c = spawn(process.execPath, ["--import", FAKE, RUN, "--id", "e1", "--scope", "sample", ...extra], { env, stdio: ["ignore", "pipe", "pipe"] });
       let err = "";
       c.stderr.on("data", (d) => { err += d; });
       w.running = c;
@@ -55,6 +55,30 @@ describe("engine", { concurrency: 8 }, () => {
     assert.equal(json(`${w.dir}/tirion/write/session.json`).session_id, "sess_fake");
     assert.deepEqual(await w.finish(), lesson);
     assert.deepEqual(w.counts(), { ...ONCE, claude: 2 });
+  });
+
+  test("a card builds on a finding that did not fail, and the lesson keeps it", async (t) => {
+    const w = setup(t, { FAKE_CLAUDE: "failedfinding,ok" });
+    const finding = (id, verdict) => ({ id, question: `${id}?`, verdict, caution: "c", evidence: { effect_percent: 12, interval_95_low_percent: 3, rows: 9 }, holdout: { effect_percent: 8 } });
+    mkdirSync(w.state, { recursive: true });
+    writeFileSync(`${w.state}/findings.json`, JSON.stringify([finding("weekday", "did not hold"), finding("holiday", "held")]));
+    assert.equal((await w.finish()).finding, "holiday");
+    const prompt = readFileSync(`${w.state}/claude/e1-propose/in.1`, "utf8");
+    assert.match(prompt, /"id":"weekday".*"experiments_that_used_it":0,"first_period":\{"effect_percent":12,"interval_95_low_percent":3\},"later_period":\{"effect_percent":8\}/);
+    assert.match(prompt, /only be used through history/);
+    assert.match(readFileSync(`${w.state}/claude/e1-propose/in.2`, "utf8"), /"finding" must be one of holiday/);
+    assert.equal(json(`${w.dir}/code/card.json`).finding_use, "use the pattern");
+  });
+
+  test("a very long reply is read quickly, and only id, outcome and scores are printed", async (t) => {
+    const w = setup(t, { FAKE_CLAUDE: "long" });
+    const engine = w.engine();
+    let out = "";
+    engine.stdio[1]?.on("data", (d) => { out += d; });
+    assert.equal((await engine.done).code, 0);
+    assert.match(readFileSync(`${w.state}/claude/e1-propose/in.1`, "utf8"), /No findings about the shops are saved/);
+    assert.equal(w.lesson().outcome, "promoted");
+    assert.deepEqual(JSON.parse(out), { id: "e1", outcome: "promoted", mean: { wape_clean: 0.4 } });
   });
 
   test("not better, with a card from a file and one engine at a time", async (t) => {

@@ -71,6 +71,12 @@ function words(e, again) {
   }
 }
 
+function question(finding) {
+  try {
+    return str(JSON.parse(read(`${STATE}/findings.json`)).find((f) => f.id === finding)?.question);
+  } catch { return ""; }
+}
+
 function experiment(id, beats, now) {
   const dir = `${STATE}/experiments/${id}`, propose = json(`${dir}/propose.json`);
   const card = propose?.card ?? json(`${dir}/code/card.json`);
@@ -85,6 +91,7 @@ function experiment(id, beats, now) {
     id,
     scope: str(propose?.scope || card?.scope) || (id.endsWith("-full") ? "full" : "sample"),
     idea: str(card?.idea),
+    question: question(card?.finding),
     runs: { done: CELLS.filter((f) => files.has(f)).length, total: CELLS.length },
     retry_at: Object.values(retry)[0] ?? null,
     steps: STEPS.map((name) => {
@@ -131,8 +138,8 @@ function state() {
     };
   });
 
-  const seen = new Set();
-  const events = rows(slice(`${STATE}/events.jsonl`, true)).map((e) => {
+  const seen = new Set(), tail = rows(slice(`${STATE}/events.jsonl`, true));
+  const events = tail.map((e) => {
     const key = `${e.experiment} ${e.step}`, again = e.event === "started" && seen.has(key);
     if (e.event === "started") seen.add(key);
     return { time: time(e.time), planted: planted(e) || plantedIds.has(e.experiment), ...words(e, again) };
@@ -141,13 +148,17 @@ function state() {
 
   const waits = unfinished.map((x) => x.retry_at).filter(Boolean);
   const busy = unfinished.some((x) => x.steps.some((s) => s.status === "running"));
+  // The loop may end with prepared experiments that it had no time to train.
+  const over = tail.findLast((e) => e.step === "loop")?.event === "finished" && end !== null && end <= now;
+  const left = over ? unfinished.filter((x) => json(`${STATE}/experiments/${x.id}/code_quality.json`) && !json(`${STATE}/experiments/${x.id}/train.json`)).length : 0;
   let status = "finished";
   if (!folders.length && !events.length && !beat) status = "not started";
+  else if (over) status = "finished";
   else if (unfinished.length) status = !fresh ? "stopped" : waits.length && !busy ? "waiting" : "working";
   else if (fresh && end > now) status = "working"; // between two experiments
 
   return {
-    now, status, retry_at: status === "waiting" ? Math.min(...waits) : null, heartbeat: beat, start, end,
+    now, status, left, retry_at: status === "waiting" ? Math.min(...waits) : null, heartbeat: beat, start, end,
     experiments: unfinished, scopes,
     scored: scored.map(({ before, ...s }) => s).sort((a, b) => a.wape - b.wape),
     events,

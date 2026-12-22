@@ -149,7 +149,7 @@ def lesson_blocks(lessons, family):
                      f"Cause: {x.get('cause')}", f"Retest when: {x.get('retest_when')}"]
 
 
-def finding_blocks(state):
+def finding_blocks(state, lessons):
     yield "h2", "Findings about the shops"
     cards = read_json(state / "findings.json")
     if not cards:
@@ -164,6 +164,13 @@ def finding_blocks(state):
             [k.replace("_", " "), card["evidence"].get(k), card["holdout"].get(k)] for k in keys]
         yield "p", f"Test: {card['experiment']}"
         yield "p", f"Caution: {card['caution']}"
+        rows = [[x.get("id"), x.get("scope"), x.get("idea"), ((x.get("scores") or {}).get("mean") or {}).get("wape_clean"),
+                 (x.get("scores") or {}).get("gain"), x.get("outcome") == "promoted"]
+                for x in lessons if x.get("finding") == card["id"]]
+        if rows:
+            yield "table", ["experiment", "scope", "idea", "mean wape_clean", "gain", "promoted"], rows
+        else:
+            yield "p", "No experiment used this finding yet."
 
 
 def quality_blocks(state, skip):
@@ -207,7 +214,7 @@ def blocks(shared, state):
     yield from model_blocks(rules, state, shared, lessons, family)
     yield from hidden_blocks(rules, shared, skip)
     yield from lesson_blocks(lessons, family)
-    yield from finding_blocks(state)
+    yield from finding_blocks(state, lessons)
     yield from quality_blocks(state, skip)
     if tests:
         yield "h2", "Planted tests"
