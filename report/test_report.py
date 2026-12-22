@@ -89,6 +89,27 @@ def test_findings_list_their_experiments(tmp_path):
     assert text.count("No experiment used this finding yet.") == 1
 
 
+def test_leak_check_hidden_baseline_and_adapted_code(tmp_path):
+    caught = {"time": "2024-07-01T00:00:00Z", "experiment": None, "step": "check", "event": "planted leak caught",
+              "planted": True, "detail": {"problems": [{"rule": "leak"}]}}
+    (tmp_path / "events.jsonl").write_text(json.dumps(caught) + "\n")
+    (tmp_path / "verdicts").mkdir()
+    for name, best in (("a-full", None), ("b-full", {"experiment": "last_week", "wape_clean": 0.625})):
+        verdict = {"kind": "final", "status": "scored", "experiment": name, "mean": {"wape_clean": 0.5},
+                   "best_before": best}
+        (tmp_path / f"verdicts/{name}-final.json").write_text(json.dumps(verdict))
+    (tmp_path / "experiments/a-full").mkdir(parents=True)
+    (tmp_path / "experiments/a-full/write_code.json").write_text('{"source": "adapted for full scope from a"}')
+    (tmp_path / "lessons.jsonl").write_text('{"id": "a-full", "scope": "full", "outcome": "not better"}\n')
+    run(tmp_path, "build")
+    text = (tmp_path / "report/report.md").read_text()
+    assert "given to the leak check, and the check rejected it." in text
+    assert "Planted test" not in text and '"rule"' not in text
+    assert "| a-full | 0.5000 | — | — | — | none saved |" in text
+    assert "| b-full | 0.5000 | — | — | — | 0.6250 |" in text
+    assert "Code: adapted for full scope from a" in text and "same code" not in text
+
+
 def test_escaping_and_planted_lines(tmp_path):
     scores = {"mean": {"wape_clean": 0.5}, "gain": 0.1, "noise": 0.01,
               "best_before": {"experiment": "last_week", "wape_clean": 0.6}}

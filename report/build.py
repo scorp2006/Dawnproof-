@@ -118,6 +118,17 @@ def model_blocks(rules, state, shared, lessons, family):
     yield "p", "Gain and noise are against the best at the time of judging. A dash means that nothing is saved."
 
 
+def leak_blocks(leaks):
+    if not leaks:
+        return
+    yield "h2", "Leak check"
+    last = leaks[-1]
+    result = ("the check rejected it" if last["event"] == "planted leak caught"
+              else "the check did NOT reject it, so the run stopped before any experiment")
+    yield "p", (f"On {last.get('time')} an experiment that cheats on purpose was given to the leak check, "
+                f"and {result}.")
+
+
 def hidden_blocks(rules, shared, skip):
     yield "h2", "Hidden week"
     used = len(read_jsonl(shared / "verdicts" / "ledger.jsonl"))
@@ -131,11 +142,16 @@ def hidden_blocks(rules, shared, skip):
         yield "p", "No hidden-week score is saved."
         return
     metrics = ["wape_clean", "wape_all", "bias_clean", "bias_all"]
-    rows = {v["experiment"]: [v["experiment"], *[v["mean"].get(m) for m in metrics]] for v in finals}
-    yield "table", ["experiment", *metrics], list(rows.values())
+
+    def baseline(v):
+        best = v.get("best_before") or {}
+        return best.get("wape_clean") if best.get("experiment") in rules["baselines"] else "none saved"
+
+    rows = {v["experiment"]: [v["experiment"], *[v["mean"].get(m) for m in metrics], baseline(v)] for v in finals}
+    yield "table", ["experiment", *metrics, "baseline wape_clean"], list(rows.values())
 
 
-def lesson_blocks(lessons, family):
+def lesson_blocks(state, lessons, family):
     yield "h2", "What failed and why"
     failed = [f"{x.get('id')} ({x.get('scope')}, {x.get('outcome')}): {x.get('cause')}"
               for x in lessons if x.get("outcome") in ("failed", "rejected")]
@@ -145,7 +161,9 @@ def lesson_blocks(lessons, family):
         yield "p", "No lesson is saved yet."
     for x in lessons:
         yield "h3", f"{x.get('id')}: {x.get('outcome')}"
+        written = read_json(state / "experiments" / str(x.get("id")) / "write_code.json") or {}
         yield "ul", [f"Scope: {x.get('scope')}, family: {family(x.get('id'))}", f"Idea: {x.get('idea')}",
+                     *([f"Code: {written['source']}"] if written.get("source") else []),
                      f"Cause: {x.get('cause')}", f"Retest when: {x.get('retest_when')}"]
 
 
@@ -198,7 +216,9 @@ def blocks(shared, state):
     rules = json.loads((ROOT / "rules.json").read_text())
     events = read_jsonl(state / "events.jsonl")
     lessons = read_jsonl(state / "lessons.jsonl")
-    tests = [("events.jsonl", e) for e in events if planted(e)] + [("lessons.jsonl", x) for x in lessons if planted(x)]
+    leaks = [e for e in events if planted(e) and str(e.get("event")).startswith("planted leak")]
+    tests = [("events.jsonl", e) for e in events if planted(e) and e not in leaks]
+    tests += [("lessons.jsonl", x) for x in lessons if planted(x)]
     skip = {x.get("id") for x in lessons if planted(x)}
     events = [e for e in events if not planted(e) and e.get("experiment") not in skip]
     lessons = [x for x in lessons if not planted(x) and x.get("id") not in skip]
@@ -211,9 +231,10 @@ def blocks(shared, state):
     yield "h1", "Dawnproof report"
     yield from run_blocks(events, lessons)
     yield from rule_blocks(rules)
+    yield from leak_blocks(leaks)
     yield from model_blocks(rules, state, shared, lessons, family)
     yield from hidden_blocks(rules, shared, skip)
-    yield from lesson_blocks(lessons, family)
+    yield from lesson_blocks(state, lessons, family)
     yield from finding_blocks(state, lessons)
     yield from quality_blocks(state, skip)
     if tests:

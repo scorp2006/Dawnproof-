@@ -1,26 +1,25 @@
-// node engine/run.mjs --id <experiment-id> --scope sample|full [--stage prepare|finish] [--card <file>]
+// node engine/run.mjs --id <experiment-id> --scope sample|full [--stage prepare|finish]
+// A card in <state>/experiments/<id>/card-in.json is used instead of asking Claude.
 // One experiment as a durable Omega workflow per stage. Run the same command again after a crash and it continues.
 import { SqliteWorkflowRunStore, createOmega, createWorkflowCheckpointer, defineWorkflow, inputStep, outputStep, tool, toolStep, workflowEdge } from "@future-agi/omega-core";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { ask, unavailable } from "./claude.mjs";
 import { runJob } from "./job.mjs";
-import { ROOT, SHARED, STAGES, STATE, childEnv, command, ended as endedOf, event, experiments, flush, output as outputOf, readJson, readText, rules, save, sha256, sleep } from "./util.mjs";
+import { LIMITS, PYTHON, ROOT, SHARED, STAGES, STATE, childEnv, command, ended as endedOf, event, experiments, inside, output as outputOf, readJson, readText, rules, save, sha256, sleep, submit } from "./util.mjs";
 
-const { values: args } = parseArgs({ options: { id: { type: "string" }, scope: { type: "string" }, stage: { type: "string" }, card: { type: "string" } } });
+const { values: args } = parseArgs({ options: { id: { type: "string" }, scope: { type: "string" }, stage: { type: "string" } } });
 // Paths are built only from these checked values, never from the arguments themselves.
 const id = /^[a-z0-9][a-z0-9-]{0,63}$/.exec(args.id ?? "")?.[0];
 const scope = Object.keys(rules.scopes).find((s) => s === args.scope), stage = Object.keys(STAGES).find((s) => s === args.stage);
 if (args.stage !== undefined && !stage) throw new Error("--stage must be prepare or finish");
 if (!id) throw new Error("--id needs 1 to 64 characters from a-z, 0-9 and -");
 if (!scope) throw new Error(`--scope must be one of ${Object.keys(rules.scopes).join(", ")}`);
-const CARD = args.card === undefined ? undefined : realpathSync(args.card);
-if (CARD && !statSync(CARD).isFile()) throw new Error("--card must be a regular file");
 
-const DIR = `${STATE}/experiments/${id}`, CODE = `${DIR}/code`, RUN = `${DIR}/run`, LESSONS = `${STATE}/lessons.jsonl`;
-const PYTHON = command("DAWNPROOF_PYTHON", `${ROOT}/.venv/bin/python`);
+const DIR = inside(`${STATE}/experiments`, id), CODE = `${DIR}/code`, RUN = `${DIR}/run`, LESSONS = `${STATE}/lessons.jsonl`;
+const CARD = `${DIR}/card-in.json`;
 const windows = Object.keys(rules.validation_windows), seeds = rules.seeds.map(String);
 const output = (step) => outputOf(id, step), ended = () => endedOf(id);
 const lines = (path) => readText(path).split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -90,9 +89,9 @@ They describe the past. The rules on what is known for the forecast days do not 
 ${list}`;
 }
 async function propose() {
-  if (CARD) return { status: "ok", scope, source: "file", card: cardFrom(CARD) };
+  if (existsSync(CARD)) return { status: "ok", scope, source: "file", card: cardFrom(CARD) };
   const card = await ask({
-    dir: `${STATE}/claude/${id}-propose`, log: log("propose"),
+    dir: inside(`${STATE}/claude`, `${id}-propose`), log: log("propose"),
     validate: (s) => refuseRepeat(checkCard(JSON.parse(s.trim().replace(/^```(?:json)?/, "").replace(/```$/, "").trim()), true)),
     instructions: `You plan forecasting experiments. Reply with only one JSON object: {"idea": string, "reason": string, "method": string, "family": "lightgbm"|"deep"|"statistical"|"combination", "future_inputs": [column names]${usable().length ? ', "finding": string, "finding_use": string' : ""}}`,
     prompt: `Propose one new experiment that could beat the current best.
@@ -103,6 +102,7 @@ Columns known for the forecast days, the only ones allowed in "future_inputs": $
 Using sales, stock-out hours, weather, discount or activity of the forecast days is a leak and is rejected.
 "method" must be concrete enough for a programmer to write it: features, model, training target, how the seed is used.
 The machine has 16 CPU threads, 15 GB of main memory and one NVIDIA GPU. An experiment has ${windows.length * seeds.length} training runs of at most 30 minutes each, and full scope (${rules.scopes.full} series) is ${rules.scopes.full / rules.scopes.sample} times larger than sample (${rules.scopes.sample} series).
+A promoted idea is run again on ${rules.scopes.full / rules.scopes.sample} times more series within 30 minutes and ${LIMITS.ram / 1e9} GB of main memory, so a sample run should take under 45 seconds and use the GPU with large batches.
 An idea or method that was already used is refused.
 
 ${findingsText()}
@@ -132,7 +132,19 @@ Everything you need is in this message. Read, search and write only inside this 
 Before you finish, run this check until it exits with 0, and fix what it reports:
 cd ${ROOT} && ${PYTHON.join(" ")} -m runner check ${CODE}
 For your own tests use ${PYTHON.join(" ")} in this folder. Never set environment variables in a command.
-${extra}`;
+${adaptText()}${extra}`;
+
+function adaptText() { // only for a full copy whose sample code would not fit the limits
+  const a = output("propose").adapt;
+  if (!a) return "";
+  const numbers = (x) => `${Math.round(x.seconds)} seconds, ${(x.ram / 1e9).toFixed(1)} GB main memory, ${(x.gpu / 1e9).toFixed(1)} GB GPU memory`;
+  return `
+This is an adaptation for full scope. The experiment.py here is the code of ${a.from}, promoted on ${rules.scopes.sample} series; now it runs on ${rules.scopes.full} series.
+Measured, peaks of one sample run: ${numbers(a.measured)}.
+Estimated for one full run: ${numbers(a.full)}.
+Limits for one full run: ${numbers(LIMITS)} (it is stopped after 30 minutes).
+Change only speed and memory: batch size with a matching learning rate, fewer steps or ensemble members, smaller types, no copies, work in chunks, more CPU threads. Keep the idea, the inputs and the target. Where the card's method names such numbers, this comes first.\n`;
+}
 
 async function tirion(step, name, extra = "") {
   const dir = `${DIR}/tirion/${name}`, result = (n) => `${dir}/result.${n}.json`;
@@ -169,6 +181,8 @@ async function writeCode() {
   execFileSync("/usr/bin/git", ["init", "-q", CODE], { stdio: "ignore", env: childEnv() });
   const result = await tirion("write_code", "write"), code = (x) => `${STATE}/experiments/${x}/code/experiment.py`;
   if (result.status !== "ok" || !existsSync(code(id))) return result;
+  const { adapt } = output("propose"); // a full copy may well stay the same as another's code
+  if (adapt) return { ...result, source: `adapted for full scope from ${adapt.from}` };
   const hash = sha256(code(id));
   const twin = others().find((x) => ["ok", "rejected"].includes(outputOf(x, "write_code")?.status) && existsSync(code(x)) && sha256(code(x)) === hash);
   return twin ? { ...result, status: "rejected", cause: `same code as ${twin}` } : result;
@@ -196,7 +210,8 @@ async function checkOnce(round) { // returns {problems} or {cause} if the checke
 async function check() {
   const saved = `${DIR}/check/problems.json`; // once it exists the repair may have changed the files, so never redo round 1
   let r = existsSync(saved) ? { problems: readJson(saved) } : await checkOnce(1), repaired = false;
-  if (r.problems?.length && !output("propose").source.startsWith("promoted")) { // a promoted copy stays the same code
+  const { source, adapt } = output("propose");
+  if (r.problems?.length && (adapt || !source.startsWith("promoted"))) { // an unchanged copy stays the same code
     save(saved, r.problems);
     const fix = await tirion("check", "repair", `\nThe files are already here, but the check found these problems. Fix them:\n${JSON.stringify(r.problems, null, 2)}`);
     if (fix.status !== "ok") return fix;
@@ -214,17 +229,10 @@ async function train() {
   return job.status === "done" ? { status: "ok", run: readJson(`${RUN}/run.json`) } : { status: job.status, cause: `Training ${job.status}: ${job.cause}` };
 }
 async function judge() {
-  const request = `${id}-${scope}`, target = `${SHARED}/requests/${request}`, tmp = `${SHARED}/requests/.tmp-${request}`;
-  const verdictFile = `${SHARED}/verdicts/${request}.json`;
-  if (!existsSync(verdictFile) && !existsSync(target)) {
-    mkdirSync(tmp, { recursive: true });
-    for (const w of windows) for (const s of seeds) {
-      copyFileSync(`${RUN}/pred_${w}_${s}.parquet`, `${tmp}/pred_${w}_${s}.parquet`);
-      flush(`${tmp}/pred_${w}_${s}.parquet`);
-    }
-    save(`${tmp}/request.json`, { id: request, kind: "validate", experiment: id, scope, future_inputs: fullCard().future_inputs });
-    renameSync(tmp, target);
-    flush(`${SHARED}/requests`);
+  const request = `${id}-${scope}`, verdictFile = inside(`${SHARED}/verdicts`, `${request}.json`);
+  if (!existsSync(verdictFile) && !existsSync(inside(`${SHARED}/requests`, request))) {
+    submit({ id: request, kind: "validate", experiment: id, scope, future_inputs: fullCard().future_inputs }, RUN,
+      windows.flatMap((w) => seeds.map((s) => `pred_${w}_${s}.parquet`)));
     log("judge")("requested", { request });
   }
   while (!existsSync(verdictFile)) await sleep(200);
@@ -269,7 +277,7 @@ async function execute(name) {
   log(name)("started");
   const result = name !== "record" && ended() ? { status: "skipped", reason: "An earlier step ended the experiment" } : await work[name]();
   save(`${DIR}/${name}.json`, result);
-  log(name)("finished", { status: result.status, outcome: result.outcome, cause: result.cause });
+  log(name)("finished", { status: result.status, outcome: result.outcome, cause: result.cause, source: result.source });
   return result;
 }
 
@@ -281,7 +289,7 @@ try { for (const lock of locks) lock.exec("BEGIN EXCLUSIVE"); } catch {
 }
 if (stage === "finish" && !output("code_quality") && !ended()) throw new Error(`Experiment ${id} is not prepared`);
 if (output("propose")?.scope && output("propose").scope !== scope) throw new Error(`Experiment ${id} was started with scope ${output("propose").scope}`);
-if (CARD && !output("propose")) cardFrom(CARD); // a bad card stops here, before anything is saved
+if (existsSync(CARD) && !output("propose")) cardFrom(CARD); // a bad card stops here, before anything is saved
 
 const beat = () => lanes.forEach((l) => save(`${STATE}/heartbeat-${l}.json`, { time: new Date().toISOString(), pid: process.pid, experiment: id, step: current }));
 beat();

@@ -1,0 +1,2 @@
+{"note": "A deliberate cheat for testing the leak check.",
+ "id": "planted", "idea": "cheat", "reason": "test the check", "method": "copy the answer", "future_inputs": ["date"], "scope": "sample"}

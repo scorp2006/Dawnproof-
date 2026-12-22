@@ -111,4 +111,4 @@ async function refresh() {
   }
   setTimeout(refresh, 3000);
 }
-refresh();
+refresh().catch(console.error);

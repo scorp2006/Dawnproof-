@@ -1,11 +1,11 @@
 // node engine/loop.mjs --hours <h> [--new]
 // Runs experiments all night in two lanes of run.mjs children. Every decision comes from files, so the same command continues.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
-import { started } from "./job.mjs";
-import { STAGES, STATE, childEnv, command, ended, event, experiments, flush, output, readJson, readText, save, sleep } from "./util.mjs";
+import { runJob, started } from "./job.mjs";
+import { LIMITS, PYTHON, ROOT, SHARED, STAGES, STATE, childEnv, command, ended, event, experiments, flush, output, readJson, readText, rules, save, sleep, submit } from "./util.mjs";
 
 const { values: args } = parseArgs({ options: { hours: { type: "string" }, new: { type: "boolean" } } });
 const WAITS = (process.env.DAWNPROOF_RETRY_MS?.split(",") ?? [5, 15, 45, 60].map((s) => s * 1000)).map(Number);
@@ -16,10 +16,25 @@ const log = (name, id = null, detail = null) => event(id, "loop", name, detail);
 mkdirSync(`${STATE}/experiments`, { recursive: true });
 const lock = new DatabaseSync(`${STATE}/loop.lock`);
 try { lock.exec("BEGIN EXCLUSIVE"); } catch { throw new Error(`Another loop is using ${STATE}`); }
+// The leak check proves itself: it must reject an experiment that cheats on purpose.
+function plantedCheck() {
+  const target = `${STATE}/planted/${new Date().toISOString().replaceAll(":", "-")}`;
+  mkdirSync(target, { recursive: true });
+  for (const file of ["experiment.py", "card.json"]) copyFileSync(`${import.meta.dirname}/planted/${file}`, `${target}/${file}`);
+  const [program, ...first] = PYTHON;
+  const { status } = spawnSync(program, [...first, "-m", "runner", "check", target], { cwd: ROOT, env: childEnv(), stdio: "ignore", timeout: 60_000 });
+  const problems = readJson(`${target}/check.json`)?.problems ?? [];
+  const caught = status === 3 && problems.some((p) => p.rule === "leak");
+  event(null, "check", caught ? "planted leak caught" : "planted leak NOT caught", { problems }, { planted: true });
+  if (!caught) throw new Error(`The leak check did not reject the planted cheat in ${target} (exit ${status})`);
+}
+
 let period = args.new ? undefined : readJson(`${STATE}/loop.json`);
 if (!period) {
   if (!(Number(args.hours) > 0)) throw new Error("--hours needs a number above 0");
-  period = save(`${STATE}/loop.json`, { end: new Date(Date.now() + args.hours * 3_600_000).toISOString() });
+  const end = new Date(Date.now() + args.hours * 3_600_000).toISOString();
+  plantedCheck(); // before the period is saved, so that a killed or failed check is done again
+  period = save(`${STATE}/loop.json`, { end });
 }
 log("started", null, period);
 
@@ -32,17 +47,29 @@ const prepared = (id) => has(id, "code_quality.json") || Boolean(ended(id));
 const training = (id) => has(id, "train") || has(id, "train.json");
 const running = { prepare: null, finish: null };
 
-function queueFull() { // a promoted sample experiment gets the same code at full scope; write_code.json is written last
+// What the sample code would need at full scope, from the slowest and largest of its runs.
+function estimate(id) {
+  const cells = Object.values(readJson(`${dir(id)}/run/run.json`).cells), times = rules.scopes.full / rules.scopes.sample;
+  const peak = (k) => Math.max(...cells.map((c) => c[k]));
+  const measured = { seconds: peak("seconds"), ram: peak("peak_ram_bytes"), gpu: peak("peak_gpu_bytes") };
+  const big = { seconds: measured.seconds * times, ram: (measured.ram - 0.8e9) * times + 0.8e9, gpu: measured.gpu * times };
+  return { from: id, measured, full: big };
+}
+
+// A promoted sample experiment is run at full scope: with the same code if that fits the limits, else Tirion adapts it.
+function queueFull() {
   for (const id of mine()) {
     const copy = `${id}-full`, lesson = output(id, "record")?.lesson;
-    if (full(id) || lesson?.outcome !== "promoted" || lesson.scope !== "sample" || has(copy, "write_code.json")) continue;
+    if (full(id) || lesson?.outcome !== "promoted" || lesson.scope !== "sample" || has(copy, "write_code.json") || output(copy, "propose")?.adapt) continue;
+    const e = estimate(id), adapt = Object.keys(LIMITS).some((k) => e.full[k] > LIMITS[k]) ? e : undefined;
     mkdirSync(`${dir(copy)}/code`, { recursive: true });
     copyFileSync(`${dir(id)}/code/experiment.py`, `${dir(copy)}/code/experiment.py`);
     flush(`${dir(copy)}/code/experiment.py`);
     save(`${dir(copy)}/code/card.json`, { ...readJson(`${dir(id)}/code/card.json`), id: copy, scope: "full" });
-    save(`${dir(copy)}/propose.json`, { status: "ok", scope: "full", source: `promoted from ${id}`, card: output(id, "propose").card });
-    save(`${dir(copy)}/write_code.json`, { status: "ok", source: `copied from ${id}` });
-    log("queued full", copy);
+    // The file written last marks the copy as queued: propose.json if Tirion still has to adapt it.
+    save(`${dir(copy)}/propose.json`, { status: "ok", scope: "full", source: `promoted from ${id}`, card: output(id, "propose").card, adapt });
+    if (!adapt) save(`${dir(copy)}/write_code.json`, { status: "ok", source: `copied from ${id}` });
+    log(adapt ? "queued full, adapted" : "queued full, same code", copy, e);
   }
 }
 
@@ -57,7 +84,7 @@ const next = {
     const all = mine(), open = all.filter((id) => !done(id));
     const unfinished = open.filter((id) => !prepared(id) && id !== running.finish?.id).sort((a, b) => full(b) - full(a))[0];
     if (unfinished || open.filter((id) => prepared(id) && id !== running.finish?.id).length >= MAX_PREPARED) return unfinished;
-    const id = `e${Math.max(0, ...all.map((x) => parseInt(x.slice(1)))) + 1}`;
+    const id = `e${Math.max(0, ...all.map((x) => Number.parseInt(x.slice(1), 10))) + 1}`;
     mkdirSync(dir(id));
     log("created", id);
     return id;
@@ -120,6 +147,38 @@ function start(lane, id) {
   child.on("error", (e) => log("cannot start", id, { lane, error: e.message })).on("close", (code) => settle(lane, id, s, code ?? -1, job.stopped));
 }
 
+// The one look at the hidden week for the best full model. Its result goes only into <dir>/hidden.json.
+// The request id never changes, so a restart gets the judge's saved answer and uses no second look.
+async function hiddenLook() {
+  const id = readJson(`${SHARED}/verdicts/best_full.json`)?.experiment;
+  if (!mine().includes(id) || has(id, "hidden.json")) return; // a baseline is not one of mine
+  const request = `${id}-final`, verdictFile = `${SHARED}/verdicts/${request}.json`, out = `${dir(id)}/hidden`;
+  const sent = () => existsSync(verdictFile) || existsSync(`${SHARED}/requests/${request}`);
+  const looks = readText(`${SHARED}/verdicts/ledger.jsonl`).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  if (!sent() && looks.length >= rules.hidden.max_looks && !looks.some((l) => l.experiment === id)) return;
+  try {
+    if (!sent()) {
+      const seeds = rules.seeds.map(String);
+      const job = await runJob({
+        dir: `${dir(id)}/hidden-job`, cwd: ROOT, maxCrashes: rules.max_crashes, log: (name, detail) => log(`hidden run ${name}`, id, detail),
+        command: () => [...PYTHON, "-m", "runner", "run", `${dir(id)}/code`, "--out", out, "--windows", "hidden", "--seeds", ...seeds],
+        verdict: ({ code }) => ({ kind: code === 3 ? "rejected" : code === 0 && existsSync(`${out}/run.json`) ? "done" : "crash" }),
+      });
+      if (job.status !== "done") throw new Error(`The hidden run ${job.status}: ${job.cause}`);
+      const { future_inputs } = readJson(`${dir(id)}/code/card.json`);
+      submit({ id: request, kind: "final", experiment: id, scope: "full", future_inputs }, out, seeds.map((s) => `pred_hidden_${s}.parquet`));
+      log("hidden look requested", id, { request });
+    }
+    while (!existsSync(verdictFile)) await sleep(200);
+    const verdict = readJson(verdictFile);
+    save(`${dir(id)}/hidden.json`, verdict);
+    if (verdict.status === "scored") log("hidden look scored", id);
+    else log("hidden look failed", id, { cause: verdict.problems.join("; ") });
+  } catch (e) {
+    log("hidden look failed", id, { cause: e.message });
+  }
+}
+
 for (const lane of Object.keys(running)) for (const id of mine()) if (!running[lane]) adopt(lane, id);
 for (;;) {
   const over = Date.now() >= Date.parse(period.end);
@@ -137,4 +196,5 @@ for (;;) {
   if (over && !running.prepare && !running.finish && !next.finish(over)) break;
   await sleep(200);
 }
+await hiddenLook();
 log("finished");

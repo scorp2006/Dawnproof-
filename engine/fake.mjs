@@ -49,11 +49,11 @@ const fakes = {
     result({ exit_classification: "success" });
   },
   async python([, , verb, dir, ...rest]) { // -m runner check|run <dir>
-    const act = begin(verb);
+    const cheat = dir.includes("/planted/"), act = begin(cheat ? "planted" : verb);
     await sleep(verb === "run" ? 400 : 150);
     if (act === "crash") { console.error("boom: out of memory"); process.exit(1); }
-    if (verb === "check") {
-      const problems = act === "leak" ? [{ rule: "leak", line: 1, detail: "uses future sales" }] : [];
+    if (verb === "check") { // the planted cheat is caught unless FAKE_PLANTED says otherwise
+      const problems = act === "leak" || (cheat && !process.env.FAKE_PLANTED) ? [{ rule: "leak", line: 1, detail: "uses future sales" }] : [];
       fs.writeFileSync(`${dir}/check.json`, JSON.stringify({ ok: !problems.length, problems }));
       process.exit(problems.length ? 3 : 0);
     }
@@ -61,7 +61,7 @@ const fakes = {
     const list = (k) => { const a = rest.slice(rest.indexOf(k) + 1), end = a.findIndex((x) => x.startsWith("--")); return end < 0 ? a : a.slice(0, end); };
     fs.mkdirSync(out, { recursive: true });
     for (const w of list("--windows")) for (const s of list("--seeds")) fs.writeFileSync(`${out}/pred_${w}_${s}.parquet`, "fake");
-    fs.writeFileSync(`${out}/run.json`, JSON.stringify({ cells: { v1_1: { seconds: 1, peak_ram_bytes: 2e9, peak_gpu_bytes: 1e9 } } }));
+    fs.writeFileSync(`${out}/run.json`, JSON.stringify({ cells: { v1_1: { seconds: Number(process.env.FAKE_SECONDS ?? 1), peak_ram_bytes: 1e9, peak_gpu_bytes: 1e8 } } }));
   },
   async judge() {
     const parent = process.ppid;
@@ -69,9 +69,13 @@ const fakes = {
       const file = `${SHARED}/verdicts/${id}.json`;
       if (fs.existsSync(file)) continue;
       const promoted = begin("judge") === "ok", dir = `${SHARED}/requests/${id}`;
-      if (fs.readdirSync(dir).length !== 7) throw new Error("incomplete request");
+      const request = JSON.parse(fs.readFileSync(`${dir}/request.json`));
+      if (fs.readdirSync(dir).length !== (request.kind === "final" ? 3 : 7)) throw new Error("incomplete request");
+      const ledger = `${SHARED}/verdicts/ledger.jsonl`; // a look is counted before the slow scoring, once per experiment
+      if (request.kind === "final" && !(fs.existsSync(ledger) && fs.readFileSync(ledger, "utf8").includes(`"${request.experiment}"`)))
+        fs.appendFileSync(ledger, `${JSON.stringify({ experiment: request.experiment })}\n`);
       await sleep(300);
-      fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...JSON.parse(fs.readFileSync(`${dir}/request.json`)), status: "scored", problems: [],
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...request, status: "scored", problems: [],
         mean: { wape_clean: 0.4 }, best_before: { experiment: "last_week", wape_clean: 0.5 }, gain: 0.1, noise: promoted ? 0.05 : 0.2, promoted }));
       fs.renameSync(`${file}.tmp`, file);
     }

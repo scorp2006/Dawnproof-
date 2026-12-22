@@ -17,7 +17,7 @@ function setup(t, plan = {}) {
   writeFileSync(fakeLog, "");
   const fake = (name) => `${process.execPath} ${FAKE} ${name}`;
   const env = { ...process.env, DAWNPROOF_STATE: state, DAWNPROOF_SHARED: shared, DAWNPROOF_CLAUDE: fake("claude"), DAWNPROOF_TIRION: fake("tirion"),
-    DAWNPROOF_PYTHON: fake("python"), DAWNPROOF_WAITS_MS: "100", ANTHROPIC_API_KEY: "must-not-be-passed-on", FAKE_LOG: fakeLog, ...plan };
+    DAWNPROOF_PYTHON: fake("python"), DAWNPROOF_WAITS_MS: "100", ANTHROPIC_API_KEY: "must-not-be-passed-on", FAKE_LOG: fakeLog, NODE_COMPILE_CACHE: `${root}/compiled`, ...plan }; // restarts load faster
   const judge = spawn(process.execPath, [FAKE, "judge"], { env: { ...env, ANTHROPIC_API_KEY: "" }, stdio: "inherit" });
   const w = {
     dir: `${state}/experiments/e1`, state,
@@ -83,18 +83,19 @@ describe("engine", { concurrency: 8 }, () => {
 
   test("not better, with a card from a file and one engine at a time", async (t) => {
     const w = setup(t, { FAKE_JUDGE: "worse" });
-    const card = `${w.state}-card.json`;
-    writeFileSync(card, JSON.stringify({ idea: "i", reason: "r", method: "m", future_inputs: ["date"] }));
-    const first = w.engine("--card", card);
+    mkdirSync(w.dir, { recursive: true });
+    writeFileSync(`${w.dir}/card-in.json`, JSON.stringify({ idea: "i", reason: "r", method: "m", future_inputs: ["date"] }));
+    const first = w.engine();
     await until(() => w.calls("tirion").length);
     first.kill("SIGSTOP"); // it keeps its locks, and cannot finish while the others start
     for (const extra of [[], ["--stage", "prepare"], ["--stage", "finish"]]) {
-      const second = await w.engine("--card", card, ...extra).done;
+      const second = await w.engine(...extra).done;
       assert.match(second.err, /Another engine/);
     }
     first.kill("SIGCONT");
     assert.equal((await first.done).code, 0);
     assert.equal(w.lesson().outcome, "not better");
+    assert.equal(json(`${w.dir}/propose.json`).source, "file");
     assert.deepEqual(w.counts(), { ...ONCE, claude: 0 });
   });
 

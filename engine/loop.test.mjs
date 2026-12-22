@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { dirname } from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -18,7 +19,7 @@ function setup(t, plan = {}) {
     DAWNPROOF_PYTHON: fake("python"), DAWNPROOF_WAITS_MS: "300", DAWNPROOF_RETRY_MS: "200", ANTHROPIC_API_KEY: "must-not-be-passed-on", FAKE_LOG: fakeLog, ...plan };
   const judge = spawn(process.execPath, [FAKE, "judge"], { env: { ...env, ANTHROPIC_API_KEY: "" }, stdio: "inherit" });
   const w = {
-    state,
+    state, shared,
     loop(seconds) {
       const c = spawn(process.execPath, [LOOP, "--hours", String(seconds / 3600)], { env, stdio: ["ignore", "ignore", "pipe"] });
       let err = "";
@@ -113,6 +114,90 @@ describe("loop", { concurrency: 8 }, () => {
     assert.equal(w.calls("tirion").length, 1);
     assert.equal(w.calls("check").length, 2);
     assert.deepEqual(w.trained(), ["e1", "e1-full"]);
+  });
+
+  test("a promoted experiment too slow for full scope is adapted by Tirion, and may keep the same code", async (t) => {
+    const w = setup(t, { FAKE_CLAUDE: "ok,limit", FAKE_JUDGE: "ok,worse", FAKE_TIRION: "same", FAKE_SECONDS: "100" });
+    w.loop(60);
+    await until(() => w.lessons().length === 2);
+    assert.match(readFileSync(`${w.state}/claude/e1-propose/in.1`, "utf8"), /sample run should take under 45 seconds/);
+    assert.equal(w.calls("tirion").length, 2);
+    const { argv } = w.calls("tirion")[1], prompt = argv[argv.indexOf("--prompt") + 1];
+    for (const text of ["code of e1,", "100 seconds, 1.0 GB main memory, 0.1 GB GPU", "2500 seconds, 5.8 GB main memory, 2.5 GB GPU", "1200 seconds, 11.0 GB main memory, 6.5 GB GPU", "Keep the idea, the inputs and the target"]) assert.ok(prompt.includes(text), text);
+    assert.equal(json(w.file("e1-full", "write_code.json")).source, "adapted for full scope from e1");
+    assert.equal(w.lesson("e1-full").outcome, "not better"); // not rejected as the same code
+    assert.ok(jsonl(`${w.state}/events.jsonl`).some((e) => e.event === "queued full, adapted" && e.experiment === "e1-full"));
+  });
+
+  test("a new period starts with the planted cheat, which counts nowhere", async (t) => {
+    const w = setup(t, { FAKE_CLAUDE: "limit" });
+    w.loop(60);
+    await until(() => w.calls("claude").length);
+    const [first] = jsonl(`${w.state}/events.jsonl`);
+    assert.deepEqual([first.planted, first.step, first.event, first.detail.problems[0].rule], [true, "check", "planted leak caught", "leak"]);
+    assert.equal(readdirSync(`${w.state}/planted`).length, 1);
+    assert.deepEqual([w.ids(), w.lessons()], [["e1"], []]);
+  });
+
+  test("a planted cheat that is not caught stops the loop before any experiment", async (t) => {
+    const w = setup(t, { FAKE_PLANTED: "ok" });
+    for (let n = 1; n <= 2; n++) assert.notEqual((await w.loop(60).done).code, 0); // and again on the next start
+    assert.deepEqual(jsonl(`${w.state}/events.jsonl`).map((e) => e.event), ["planted leak NOT caught", "planted leak NOT caught"]);
+    assert.deepEqual([w.ids(), w.calls("claude"), existsSync(`${w.state}/loop.json`)], [[], [], false]);
+  });
+
+  test("the real checker rejects the planted cheat for both columns", (t) => {
+    const dir = mkdtempSync(`${tmpdir()}/planted-`), root = `${import.meta.dirname}/..`;
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    for (const f of ["experiment.py", "card.json"]) copyFileSync(`${import.meta.dirname}/planted/${f}`, `${dir}/${f}`);
+    assert.equal(spawnSync(`${root}/.venv/bin/python`, ["-m", "runner", "check", dir], { cwd: root }).status, 3);
+    const details = json(`${dir}/check.json`).problems.map((p) => p.detail).join();
+    assert.match(details, /'sales'.*forecast days/);
+    assert.match(details, /'stockout_hours'.*forecast days/);
+  });
+
+  // An ended period whose only experiment is recorded and is the best full model.
+  function ended(t, plan) {
+    const w = setup(t, plan), put = (path, value) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
+    };
+    put(`${w.state}/loop.json`, { end: new Date(0).toISOString() });
+    put(w.file("e1-full", "code/card.json"), { future_inputs: ["date"] });
+    put(w.file("e1-full", "record.json"), { status: "ok", lesson: {} });
+    put(`${w.shared}/verdicts/best_full.json`, { experiment: "e1-full" });
+    w.put = put;
+    w.looks = () => jsonl(`${w.shared}/verdicts/ledger.jsonl`).length;
+    return w;
+  }
+
+  test("one look at the hidden week, also when the loop is killed during the run and the wait", async (t) => {
+    const w = ended(t);
+    for (const moment of [() => w.calls("run").length, () => w.looks()]) {
+      const c = w.loop(60);
+      await until(moment);
+      c.kill("SIGKILL");
+      await c.done;
+    }
+    await w.finish(60);
+    await w.finish(60);
+    assert.deepEqual([w.looks(), w.calls("run").length, w.calls("judge").length], [1, 1, 1]);
+    const argv = w.calls("run")[0].argv.join(" ");
+    assert.match(argv, /--out \S+e1-full\/hidden --windows hidden --seeds 1 2$/);
+    const verdict = json(w.file("e1-full", "hidden.json"));
+    assert.deepEqual([verdict.id, verdict.kind, verdict.scope, verdict.future_inputs], ["e1-full-final", "final", "full", ["date"]]);
+    assert.deepEqual(w.lessons(), []);
+  });
+
+  test("a failed hidden run is only an event, and no look is left after three", async (t) => {
+    const w = ended(t, { FAKE_RUN: "crash" });
+    await w.finish(60);
+    assert.ok(jsonl(`${w.state}/events.jsonl`).some((e) => e.event === "hidden look failed" && /out of memory/.test(e.detail.cause)));
+    assert.deepEqual([w.looks(), existsSync(w.file("e1-full", "hidden.json"))], [0, false]);
+    const b = ended(t);
+    b.put(`${b.shared}/verdicts/ledger.jsonl`, ["a", "b", "c"].map((experiment) => `${JSON.stringify({ experiment })}\n`).join(""));
+    await b.finish(60);
+    assert.deepEqual([b.looks(), b.calls("run")], [3, []]);
   });
 
   test("a repeated idea is refused and asked again, and the same code is rejected", async (t) => {
