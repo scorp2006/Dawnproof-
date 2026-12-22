@@ -1,0 +1,17 @@
+# The live page, on this computer only: http://127.0.0.1:4173
+[Unit]
+Description=Dawnproof live page
+
+[Service]
+User=builder
+WorkingDirectory=/home/builder/overnight-data-team
+Environment=HOME=/home/builder
+ExecStart=/opt/node-v24.24.0-linux-x64/bin/node web/server.mjs
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
