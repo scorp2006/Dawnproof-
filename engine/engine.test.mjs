@@ -16,8 +16,8 @@ function setup(t, plan = {}) {
   for (const d of ["requests", "verdicts"]) mkdirSync(`${shared}/${d}`, { recursive: true });
   writeFileSync(fakeLog, "");
   const fake = (name) => `${process.execPath} ${FAKE} ${name}`;
-  const env = { ...process.env, NIGHTSHIFT_STATE: state, NIGHTSHIFT_SHARED: shared, NIGHTSHIFT_CLAUDE: fake("claude"), NIGHTSHIFT_TIRION: fake("tirion"),
-    NIGHTSHIFT_PYTHON: fake("python"), NIGHTSHIFT_WAITS_MS: "100", ANTHROPIC_API_KEY: "must-not-be-passed-on", FAKE_LOG: fakeLog, ...plan };
+  const env = { ...process.env, DAWNPROOF_STATE: state, DAWNPROOF_SHARED: shared, DAWNPROOF_CLAUDE: fake("claude"), DAWNPROOF_TIRION: fake("tirion"),
+    DAWNPROOF_PYTHON: fake("python"), DAWNPROOF_WAITS_MS: "100", ANTHROPIC_API_KEY: "must-not-be-passed-on", FAKE_LOG: fakeLog, ...plan };
   const judge = spawn(process.execPath, [FAKE, "judge"], { env: { ...env, ANTHROPIC_API_KEY: "" }, stdio: "inherit" });
   const w = {
     dir: `${state}/experiments/e1`, state,
@@ -98,7 +98,7 @@ describe("engine", { concurrency: 8 }, () => {
   });
 
   test("an unavailable Claude means waiting, also over a restart", async (t) => {
-    const w = setup(t, { FAKE_CLAUDE: "limit,garbage,empty,hang,ok", NIGHTSHIFT_CLAUDE_TIMEOUT: "1", NIGHTSHIFT_WAITS_MS: "2500,100" });
+    const w = setup(t, { FAKE_CLAUDE: "limit,garbage,empty,hang,ok", DAWNPROOF_CLAUDE_TIMEOUT: "1", DAWNPROOF_WAITS_MS: "2500,100" });
     const file = `${w.state}/claude/e1-propose/job.json`;
     const e = w.engine();
     const at = await until(() => existsSync(file) && json(file).retry_at);

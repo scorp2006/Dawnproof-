@@ -6,7 +6,7 @@ import { constants } from "node:os";
 import { basename } from "node:path";
 import { STATE, childEnv, readJson, readText, save, sleep } from "./util.mjs";
 
-const WAITS = (process.env.NIGHTSHIFT_WAITS_MS?.split(",") ?? [1, 2, 5, 10, 20, 30].map((m) => m * 60_000)).map(Number);
+const WAITS = (process.env.DAWNPROOF_WAITS_MS?.split(",") ?? [1, 2, 5, 10, 20, 30].map((m) => m * 60_000)).map(Number);
 const DAY = 86_400_000;
 
 // The lock is held for the whole attempt and pid.n is written under it, so attempt n can start only once, however

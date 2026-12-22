@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const LOG = process.env.FAKE_LOG, SHARED = process.env.NIGHTSHIFT_SHARED;
+const LOG = process.env.FAKE_LOG, SHARED = process.env.DAWNPROOF_SHARED;
 const calls = (name) => fs.readFileSync(LOG, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((c) => c.name === name);
 const begin = (name) => { // logs the call and returns what it should do
   if (process.env.ANTHROPIC_API_KEY) throw new Error("the API key was passed on");

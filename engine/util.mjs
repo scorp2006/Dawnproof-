@@ -5,13 +5,13 @@ import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 
 export const ROOT = resolve(import.meta.dirname, "..");
-export const STATE = resolve(process.env.NIGHTSHIFT_STATE ?? `${homedir()}/state`);
-export const SHARED = resolve(process.env.NIGHTSHIFT_SHARED ?? "/srv/nightshift");
+export const STATE = resolve(process.env.DAWNPROOF_STATE ?? `${homedir()}/state`);
+export const SHARED = resolve(process.env.DAWNPROOF_SHARED ?? "/srv/dawnproof");
 export const rules = JSON.parse(readFileSync(`${ROOT}/rules.json`, "utf8"));
 export const command = (name, fallback) => (process.env[name] ?? fallback).split(" ");
 
 export const childEnv = () => {
-  const env = { ...process.env, NIGHTSHIFT_STATE: STATE };
+  const env = { ...process.env, DAWNPROOF_STATE: STATE };
   delete env.ANTHROPIC_API_KEY; // the plan sign-in only, never a billed key
   return env;
 };

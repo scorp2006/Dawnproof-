@@ -31,7 +31,7 @@ def source_hashes(experiment):
 
 
 def load_visible(scope):
-    visible = Path(os.environ.get("NIGHTSHIFT_SHARED", "/srv/nightshift")) / "visible"
+    visible = Path(os.environ.get("DAWNPROOF_SHARED", "/srv/dawnproof")) / "visible"
     history = pd.read_parquet(visible / "history.parquet", columns=RULES["history_columns"])
     if scope == "sample":
         series = json.loads((visible / "sample.json").read_text())["series"]
@@ -170,7 +170,7 @@ def run(experiment, out, windows, seeds, timeout):
     if problems := check(experiment):
         print(*(f"{p['rule']} (line {p['line']}): {p['detail']}" for p in problems), sep="\n", file=sys.stderr)
         return 3
-    state = Path(os.environ.get("NIGHTSHIFT_STATE", Path.home() / "state"))
+    state = Path(os.environ.get("DAWNPROOF_STATE", Path.home() / "state"))
     state.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     with open(state / "gpu.lock", "w") as lock:

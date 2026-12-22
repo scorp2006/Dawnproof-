@@ -17,7 +17,7 @@ def home() -> Path:
 
 
 def shared() -> Path:
-    return Path(os.environ.get("NIGHTSHIFT_SHARED", "/srv/nightshift"))
+    return Path(os.environ.get("DAWNPROOF_SHARED", "/srv/dawnproof"))
 
 
 def public_folder(name: str) -> Path:

@@ -4,7 +4,7 @@ After=local-fs.target
 
 [Service]
 User=judge
-WorkingDirectory=/opt/nightshift-judge
+WorkingDirectory=/opt/dawnproof-judge
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/opt/judge-venv/bin/python -m judge serve
 Restart=always
@@ -14,7 +14,7 @@ PrivateNetwork=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/home/judge /srv/nightshift/verdicts /srv/nightshift/visible
+ReadWritePaths=/home/judge /srv/dawnproof/verdicts /srv/dawnproof/visible
 
 [Install]
 WantedBy=multi-user.target

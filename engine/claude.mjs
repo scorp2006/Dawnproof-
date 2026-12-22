@@ -6,8 +6,8 @@ import { runJob } from "./job.mjs";
 import { childEnv, command, readText } from "./util.mjs";
 
 const MODEL = "sonnet";
-const LIMIT = Number(process.env.NIGHTSHIFT_CLAUDE_TIMEOUT ?? 300); // seconds
-const claude = (system) => [...command("NIGHTSHIFT_CLAUDE", "claude"), "-p", "--output-format", "json", "--model", MODEL,
+const LIMIT = Number(process.env.DAWNPROOF_CLAUDE_TIMEOUT ?? 300); // seconds
+const claude = (system) => [...command("DAWNPROOF_CLAUDE", "claude"), "-p", "--output-format", "json", "--model", MODEL,
   "--tools", "", "--safe-mode", "--strict-mcp-config", "--system-prompt", system];
 
 function reply(code, out) { // the parsed result, or null: anything else means Claude is unavailable

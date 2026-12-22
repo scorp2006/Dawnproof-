@@ -67,8 +67,8 @@ def shared(tmp_path, monkeypatch):
     history[RULES["history_columns"]].to_parquet(visible / "history.parquet", index=False)
     pd.DataFrame({"date": days, "holiday": [int(d == START) for d in days]}).to_parquet(visible / "calendar.parquet")
     (visible / "sample.json").write_text('{"series": [3, 1]}')
-    monkeypatch.setenv("NIGHTSHIFT_SHARED", str(tmp_path / "shared"))
-    monkeypatch.setenv("NIGHTSHIFT_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("DAWNPROOF_SHARED", str(tmp_path / "shared"))
+    monkeypatch.setenv("DAWNPROOF_STATE", str(tmp_path / "state"))
     return visible
 
 

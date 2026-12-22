@@ -43,7 +43,7 @@ def split(run_dir):
     if not files or not (run_dir / "run.json").exists():
         print(f"{run_dir} is not a finished validation run", file=sys.stderr)
         return 1
-    visible = Path(os.environ.get("NIGHTSHIFT_SHARED", "/srv/nightshift")) / "visible"
+    visible = Path(os.environ.get("DAWNPROOF_SHARED", "/srv/dawnproof")) / "visible"
     history = pd.read_parquet(visible / "history.parquet", columns=["series", "date", "sales", "stockout_hours"])
     cells = {}
     for window, path in files:

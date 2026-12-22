@@ -15,7 +15,7 @@ if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id ?? "")) throw new Error("--id needs 1 t
 if (!Object.hasOwn(rules.scopes, scope ?? "")) throw new Error(`--scope must be one of ${Object.keys(rules.scopes).join(", ")}`);
 
 const DIR = `${STATE}/experiments/${id}`, CODE = `${DIR}/code`, RUN = `${DIR}/run`, LESSONS = `${STATE}/lessons.jsonl`;
-const PYTHON = command("NIGHTSHIFT_PYTHON", `${ROOT}/.venv/bin/python`);
+const PYTHON = command("DAWNPROOF_PYTHON", `${ROOT}/.venv/bin/python`);
 const windows = Object.keys(rules.validation_windows), seeds = rules.seeds.map(String);
 const output = (step) => readJson(`${DIR}/${step}.json`);
 const lines = (path) => readText(path).split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -77,7 +77,7 @@ async function tirion(step, name, extra = "") {
   const dir = `${DIR}/tirion/${name}`, result = (n) => `${dir}/result.${n}.json`;
   const job = await runJob({
     dir, cwd: CODE, limit: 1000, maxCrashes: rules.max_crashes, log: log(step),
-    command: (n) => [...command("NIGHTSHIFT_TIRION", "tirion"), "-C", CODE, "--prompt", codePrompt(extra), "--mode", "build", "--access", "workspace",
+    command: (n) => [...command("DAWNPROOF_TIRION", "tirion"), "-C", CODE, "--prompt", codePrompt(extra), "--mode", "build", "--access", "workspace",
       "--shell-sandbox", "required", "--prompt-permission-mode", "fail-on-ask", "--no-memory-auto-save", "--no-subagents",
       "--timeout", "900", "--format", "jsonl", "--result-file", result(n)],
     async verdict({ code, err, n }) {

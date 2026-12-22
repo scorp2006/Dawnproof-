@@ -35,7 +35,7 @@ def split(tmp_path, history):
         rows[["series", "date"]].assign(prediction=rows.series.map(SALES) + seed).to_parquet(out / f"pred_v1_{seed}.parquet")
     (out / "pred_hidden_1.parquet").write_text("must never be opened")
     done = subprocess.run([sys.executable, "-m", "runner", "split", out], cwd=Path(__file__).resolve().parents[1],
-                          env=os.environ | {"NIGHTSHIFT_SHARED": str(tmp_path)}, capture_output=True, text=True)
+                          env=os.environ | {"DAWNPROOF_SHARED": str(tmp_path)}, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     return json.loads((out / "split.json").read_text())
 

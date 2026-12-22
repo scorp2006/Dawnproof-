@@ -35,7 +35,7 @@ def write_raw(folder, df):
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("JUDGE_HOME", str(tmp_path / "private"))
-    monkeypatch.setenv("NIGHTSHIFT_SHARED", str(tmp_path / "shared"))
+    monkeypatch.setenv("DAWNPROOF_SHARED", str(tmp_path / "shared"))
     monkeypatch.setitem(RULES, "scopes", {"sample": 2, "full": N})
     (tmp_path / "shared/requests").mkdir(parents=True)
     write_raw(tmp_path / "raw", raw_frame())
