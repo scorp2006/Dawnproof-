@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "dataset": {"name": "Dingdong-Inc/FreshRetailNet-50K", "revision": "c374e85975c82816c495acfa904cc55ab14a47d3", "license": "CC BY 4.0"},
+  "horizon_days": 7,
+  "hidden": {"start": "2024-06-26", "end": "2024-07-02", "max_looks": 3},
+  "validation_windows": {"v1": "2024-06-05", "v2": "2024-06-12", "v3": "2024-06-19"},
+  "seeds": [1, 2],
+  "main_metric": "wape_clean",
+  "clean_day": "stockout_hours == 0",
+  "future_columns": ["series", "date", "holiday", "store", "product", "city", "group", "cat1", "cat2", "cat3"],
+  "history_columns": ["series", "date", "sales", "stockout_hours", "discount", "activity", "holiday", "rain", "temperature", "humidity", "wind", "store", "product", "city", "group", "cat1", "cat2", "cat3"],
+  "baselines": ["last_week", "weekday_mean_4"],
+  "scopes": {"sample": 2000, "full": 50000},
+  "max_crashes": 3
+}
