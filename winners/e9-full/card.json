@@ -1,0 +1,22 @@
+{
+  "id": "e9-full",
+  "idea": "Discount-aware version of e5. Past sales are cleared of the estimated discount lift before the level and weekday factors are built. Each forecast day's discount is predicted from history only, and the matching lift is put back into the baseline. The network also sees the predicted discounts, so it can tell a passing promotion from a lasting change in demand.",
+  "reason": "Discount has a large within-series association with sales (50% and 34%) and no experiment has used it as a finding. e5 only sees past discount as a raw sequence channel. Its level mixes promoted and ordinary days, and it has no estimate of whether a promotion will continue. e5 also under-forecasts (clean bias -0.076, about -0.15 in window v3), which may partly come from promotion changes. That cause is not verified.",
+  "method": "Start from the e5 code and keep everything not listed here: calendar factors, sequence channels, static inputs, two heads g_h and k, 5-member batched ensemble, loss, E selection and median prediction.\n\nDATA: use only history before the forecast start, with T the last history date. All fits below use data dated <= a cutoff C (C = T-7 for the selection stage, C = T for the final fit). Define x_t = 1 - discount_t, clipped to [-0.1, 1]; missing is 0.\n\nDISCOUNT LIFT, per cat1, as a within-series slope:\n1. Use clean non-holiday rows <= C with sales > 0.\n2. r = log(sales) minus the series' mean log(sales) on the same weekday over these rows. xr = x minus the series-weekday mean of x over the same rows.\n3. beta_cat1 = sum(xr*r) / (sum(xr^2) + lam), with lam = 200 * mean(xr^2).\n4. Shrink beta_cat1 toward the global beta in the same way, then clip to [-3, 3].\n\nEXPECTED DISCOUNT for target day d = o+h: one ridge regression per h = 1..7, solved by normal equations in torch on the GPU. The target is x_d on observed rows with d <= C. Inputs, all dated <= o except calendar values:\n- x_o.\n- Means of x over 3, 7 and 28 days.\n- Mean x on the last 4 dates sharing d's weekday.\n- Mean x at o over all series with the same product and city, and the same over the last 7 days.\n- Mean x at o over all series of the same store.\n- Number of consecutive days up to o with x > 0.05, capped at 28, divided by 28.\n- Holiday flag of d and a constant.\nUse ridge penalty 1.0 on standardised inputs. Clip the prediction xhat_{o,h} to [-0.1, 1].\n\nBASELINE:\n1. Deflate clean sales: z_t = y_t / exp(gamma * beta * x_t).\n2. Build F, H, m, L and L7 exactly as in e5, but from z. Raw observed sales are still used for the fallbacks.\n3. c_h = max(0.05*m, L*F[wd_d]*h_d*exp(gamma * beta * xhat_{o,h})).\n4. Scale s = m.\n\nGAMMA: choose gamma from {0, 0.25, 0.5, 0.75, 1.0} by the clean-day WAPE of the pure baseline c_h, pooled over origins T-14 and T-7. For each of these origins, fit beta and the ridge with C equal to that origin. gamma = 0 reproduces the e5 baseline. Keep the chosen gamma fixed for both training stages.\n\nEXTRA NETWORK INPUTS:\n- For h = 1..7: xhat_{o,h} and xhat_{o,h} minus the 28-day mean of x.\n- beta_cat1.\n- The sequence gets one more channel, x_t. The calendar-adjusted sales channel uses z_t/(F*h*s).\n\nTARGET: raw sales on d, clean target days only. The loss is sum(mask*|y - yhat|)/sum(mask*s) per member, and yhat_h = c_h*exp(clip(g_h + hol*k, -2, 2)), as in e5.\n\nLEAK RULE: actual discount of target days is used only as the ridge training label for dates <= C. It is never an input for the forecast days, where only xhat is used.\n\nSPEED: keep all tensors on the GPU. Use the latest 120 origins, batch 4096 per member, mixed precision and at most 8 selection epochs, to keep a sample run under 45 seconds.\n\nSEED: member i uses seed*100+i for initialisation, batch permutation and dropout. The beta and ridge fits are deterministic.\n\nLOG: beta per cat1, gamma with its baseline WAPE for each candidate, the ridge MAE of xhat against the constant x_o on origin T-7, E and the wall time.",
+  "family": "deep",
+  "future_inputs": [
+    "series",
+    "date",
+    "holiday",
+    "store",
+    "product",
+    "city",
+    "group",
+    "cat1",
+    "cat2",
+    "cat3"
+  ],
+  "finding": "discount",
+  "finding_use": "Because sales are much higher on discounted days within a series, the model should strip the discount lift out of past levels and add back only the lift expected from a discount forecast made from history.",
+  "scope": "full"
+}
