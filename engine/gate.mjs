@@ -279,7 +279,7 @@ try { lock.exec("BEGIN EXCLUSIVE"); } catch {
 if (!out("collect")) {
   const outcome = readJson(inside(`${STATE}/experiments`, `${id}/judge.json`))?.outcome;
   if (outcome !== "promoted") {
-    console.error(`Experiment ${id} is not promoted (judge.json: ${outcome ?? "none"}), so it cannot go through the gate`);
+    console.error("The judge did not promote this experiment (see its judge.json), so it cannot go through the gate");
     process.exit(1);
   }
 }
@@ -301,5 +301,5 @@ const store = await SqliteWorkflowRunStore.open(`${GATES}/omega.sqlite`);
 const run = await createOmega().runWorkflow(workflow, {}, { threadId: id, checkpointer: createWorkflowCheckpointer({ store }) });
 store.close();
 if (run.status !== "succeeded") throw new Error(`Workflow ${run.status}: ${JSON.stringify(run.error ?? run.steps?.at(-1))}`);
-console.log(JSON.stringify(done()));
+console.log(existsSync(`${G}/ready.json`) ? "Passed: see ready.json in the gate folder" : "Not passed: see not-ready.json in the gate folder");
 process.exit(0);

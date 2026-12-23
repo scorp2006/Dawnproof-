@@ -69,16 +69,16 @@ async function web(w, findings = []) {
 }
 function gate(w) {
   const c = spawn(process.execPath, ["--import", FAKE, GATE, "--id", "e1"], { env: w.env, stdio: ["ignore", "pipe", "pipe"] });
-  let out = "", err = "";
-  c.stdout.on("data", (d) => { out += d; });
+  let err = "";
+  c.stdout.resume();
   c.stderr.on("data", (d) => { err += d; });
   w.running = c;
-  return new Promise((r) => c.on("close", (code, signal) => r({ code, signal, err, last: () => JSON.parse(out.trim().split("\n").at(-1)) })));
+  return new Promise((r) => c.on("close", (code, signal) => r({ code, signal, err })));
 }
 async function finish(w) {
   const r = await gate(w);
   assert.equal(r.code, 0, r.err);
-  return r.last();
+  return json(existsSync(`${w.dir}/ready.json`) ? `${w.dir}/ready.json` : `${w.dir}/not-ready.json`);
 }
 
 describe("gate", { concurrency: 3 }, () => {
@@ -151,7 +151,7 @@ describe("gate", { concurrency: 3 }, () => {
     writeFileSync(`${w.state}/experiments/e1/judge.json`, JSON.stringify({ status: "ok", outcome: "not better" }));
     const r = await gate(w);
     assert.equal(r.code, 1);
-    assert.match(r.err, /e1 is not promoted \(judge\.json: not better\)/);
+    assert.match(r.err, /did not promote this experiment/);
     assert.ok(!existsSync(w.dir));
   });
 
