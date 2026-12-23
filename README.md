@@ -106,7 +106,7 @@ How we checked the system itself:
 - **SonarQube Cloud** checks this project's own code on `main`, and winning code before a person merges it (see below). It does **not** check every experiment written during a run: they pass our leak check only, and the log says "not run" for their code quality.
 - **Claude** has the ideas during a run and is the model behind Tirion.
 
-**AI tools used besides Tirion:** Claude and Claude Code. Claude Code (Anthropic's coding agent) helped plan the project and wrote the instructions for Tirion. It reviewed Tirion's code, made small fixes, wrote a few scripts and tests, set up the services, ran the tests, wrote the app in `app/` and wrote most of this text.
+**AI tools used besides Tirion:** Claude and Claude Code. Claude Code (Anthropic's coding agent) helped plan the project and wrote the instructions for Tirion. It reviewed Tirion's code, made small fixes, wrote a few scripts and tests, set up the services, ran the tests, wrote the app in `app/` and wrote most of this text. ElevenLabs made the voice and the music in the demo video.
 
 ### SonarQube before a winner is merged
 
