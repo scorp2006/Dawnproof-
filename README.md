@@ -22,6 +22,30 @@ An AI that builds models and also marks its own work can fool itself, and you. I
 
 Omega runs these steps as a durable workflow. Every step is saved before the next begins, so after a crash or a power cut the same command carries on.
 
+## Results so far
+
+From the run of 22 December, on all 50,000 series ([log](runs/README.md)). Lower is better.
+
+| | Error (`wape_clean`) |
+| --- | --- |
+| Best simple baseline (average of the last four same weekdays) | 0.3834 |
+| Best model, a small neural network that expects discounts | **0.3052** |
+
+That is about 20% less error, averaged over three test weeks and two seeds. On the hidden week, which it had never seen, the same model scored 0.2879. The baseline was not scored on that week, so this number shows that the model did not collapse, not how much it gained.
+
+What did not go well:
+
+- 59 of 66 experiments were not better, and one failed.
+- The last step on the full data was a close call: a gain of 0.0082 against noise of 0.0081.
+- The laptop fell asleep after 5 of the 6 hours. The run carried on when it woke up.
+
+How we checked the system itself:
+
+- **Rules first.** `rules.json` was committed at 18:35 UTC on 22 December (`7b1b341`), before any model was scored.
+- **A cheat on purpose.** Before every run, the checker must catch an experiment that reads the answers. If it does not, the run refuses to start.
+- **Killed at six points.** In one experiment we killed the engine while it was having an idea, writing code, checking, training (twice) and judging. It finished with every step done once and one verdict.
+- **Claude offline.** We cut the connection to Claude in a test, for about 17 minutes. The engine waited, then carried on by itself. A real usage limit has not been tested.
+
 ## The rules
 
 The metric, the test weeks and the promotion rule are in [rules.json](rules.json) and [docs/RULES.md](docs/RULES.md). They were committed before the first score existed. In short:
@@ -40,6 +64,8 @@ The metric, the test weeks and the promotion rule are in [rules.json](rules.json
 | `engine/` | Runs the steps, survives crashes, waits when Claude is unavailable |
 | `report/` | Business findings and the morning report |
 | `web/` | Live page, on this computer only |
+| `runs/` | Logs of real runs, unedited |
+| `ops/` | Services that keep the loop and the live page running |
 
 How they talk to each other: [docs/CONTRACT.md](docs/CONTRACT.md).
 

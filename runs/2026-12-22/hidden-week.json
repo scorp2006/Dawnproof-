@@ -1,0 +1,35 @@
+{
+  "id": "e9-full-final",
+  "kind": "final",
+  "experiment": "e9-full",
+  "scope": "full",
+  "status": "scored",
+  "problems": [],
+  "scores": {
+    "hidden_1": {
+      "wape_clean": 0.28661038370963104,
+      "wape_all": 0.34289562468801577,
+      "bias_clean": -0.007460768814179784,
+      "bias_all": 0.03575148943042111
+    },
+    "hidden_2": {
+      "wape_clean": 0.28925186543593395,
+      "wape_all": 0.34551860405287976,
+      "bias_clean": -0.00685747383298201,
+      "bias_all": 0.037444461317996156
+    }
+  },
+  "mean": {
+    "wape_clean": 0.28793112457278247,
+    "wape_all": 0.34420711437044776,
+    "bias_clean": -0.007159121323580897,
+    "bias_all": 0.036597975374208634
+  },
+  "best_before": null,
+  "gain": null,
+  "noise": null,
+  "promoted": false,
+  "looks_used": 1,
+  "looks_max": 3,
+  "rules_sha256": "b8cbb7303312b57500cd0f2e94829c8dfcfd2f06c6c4be844e45c5dc5b3e95d9"
+}
