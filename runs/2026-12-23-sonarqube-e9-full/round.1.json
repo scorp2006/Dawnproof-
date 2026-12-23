@@ -1,0 +1,52 @@
+{
+  "sha": "fdf94b99ad4d0a0ad0091083d6664a79fe40495d",
+  "pull_request": 1,
+  "gate": "OK",
+  "conditions": [
+    {
+      "status": "OK",
+      "metricKey": "new_reliability_rating",
+      "comparator": "GT",
+      "errorThreshold": "1",
+      "actualValue": "1"
+    },
+    {
+      "status": "OK",
+      "metricKey": "new_security_rating",
+      "comparator": "GT",
+      "errorThreshold": "1",
+      "actualValue": "1"
+    },
+    {
+      "status": "OK",
+      "metricKey": "new_maintainability_rating",
+      "comparator": "GT",
+      "errorThreshold": "1",
+      "actualValue": "1"
+    },
+    {
+      "status": "OK",
+      "metricKey": "new_duplicated_lines_density",
+      "comparator": "GT",
+      "errorThreshold": "3",
+      "actualValue": "0.0"
+    },
+    {
+      "status": "OK",
+      "metricKey": "new_security_hotspots_reviewed",
+      "comparator": "LT",
+      "errorThreshold": "100",
+      "actualValue": "100.0"
+    }
+  ],
+  "issues": [
+    {
+      "rule": "python:S6929",
+      "severity": "MAJOR",
+      "type": "CODE_SMELL",
+      "line": 82,
+      "message": "Provide a value for the dim argument."
+    }
+  ],
+  "hotspots": []
+}

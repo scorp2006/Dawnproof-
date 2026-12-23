@@ -79,7 +79,9 @@ This is for **winning code only**, and a person starts it. It was added after th
 4. Then the old and the new code are both trained, on the sample data, one test week, one seed and one CPU core. The fix only counts if every forecast is the same and the leak check still passes.
 5. The fix goes back to SonarQube, for up to three rounds. When nothing is left, the pull request is marked ready. **It is never merged by itself.**
 
-First real try: [pull request 1](https://github.com/scorp2006/Dawnproof-/pull/1), the winner of the run of 22 December.
+Tried on one real winner, `e9-full` from the run of 22 December ([pull request 1](https://github.com/scorp2006/Dawnproof-/pull/1), [saved files](runs/2026-12-23-sonarqube-e9-full/)). SonarQube found one issue. Tirion fixed it in one line, all 14,000 forecasts stayed exactly the same, and the second check found nothing.
+
+An earlier try the same day was stopped: training on many CPU cores gave slightly different forecasts each time, even for unchanged code. That is why step 4 uses one core.
 
 ```bash
 node engine/gate.mjs --id e9-full            # where the runs are

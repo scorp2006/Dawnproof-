@@ -29,3 +29,7 @@ Tirion stopped twice because it asked for a permission it does not have. Both ti
 | `best-full.json` | The judge's verdict on the best full-data model |
 | `hidden-week.json` | The judge's verdict on the hidden week |
 | `best-full-experiment.py.txt` | The code of that model, as Tirion wrote it |
+
+## `2026-12-23-sonarqube-e9-full/`
+
+Not a run of the loop. These are the saved files of one check of winning code with SonarQube Cloud, made after that winner's run: what SonarQube found before and after Tirion's fix, the comparison of the forecasts, and the times of every step (UTC).
