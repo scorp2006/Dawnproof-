@@ -138,7 +138,8 @@ describe("gate", { concurrency: 3 }, () => {
     do r = await gate(w); while (r.signal === "SIGKILL");
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(readFileSync(`${w.env.FAKE_LOG}.kills`, "utf8").trim().split("\n").sort(), points.toSorted());
-    assert.deepEqual([r.last().rounds, r.last().same_forecasts], [3, true]);
+    const out = json();
+    assert.deepEqual([out.rounds, out.same_forecasts], [3, true]);
     assert.deepEqual(w.subjects(), ["Fix SonarQube findings in e1", "Fix SonarQube findings in e1", "Winner e1: the code of the experiment"]);
     const { compare, ...jobs } = w.counts(); // the comparison only reads, and is repeated if its proof was not saved
     assert.deepEqual(jobs, { tirion: 2, check: 2, run: 3 });
