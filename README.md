@@ -2,7 +2,32 @@
 
 **Bring your data at night. Wake up to proof.**
 
+[![Quality gate](https://sonarcloud.io/api/project_badges/measure?project=scorp2006_Dawnproof&metric=alert_status)](https://sonarcloud.io/project/overview?id=scorp2006_Dawnproof)
+
 Dawnproof is a data team that works while you sleep. It studies a sales dataset, has ideas for forecasting models, writes the code, trains the models and has them judged. In the morning you get a report where every number comes from a saved result, and every failure is listed next to the wins.
+
+## The app
+
+Four screens, from a raw file to a decision ([`app/`](app)):
+
+1. **New project.** Drop in a sales CSV. It works out the date, the sales and the products, and you correct it.
+2. **Data check.** It finds double rows, missing days and broken values, and locks away columns that give the answer away.
+3. **Live night.** Watch the ideas come in. Every star is an experiment, higher means less error, and the sky gets light as the night goes on. You can also replay the real 6-hour run, step by step, from its log.
+4. **Morning report.** Which ideas beat luck, what it learned about the shops, what to do next, and a forecast to download.
+
+There are two ways to run a night:
+
+| | Quick night | Full night |
+| --- | --- | --- |
+| Where | In your browser. The file never leaves your computer | On a Linux machine with a GPU |
+| Data | Your own sales CSV | FreshRetailNet-50K, set up by hand |
+| Ideas and code | 14 built-in ideas, each starting from the best so far | Claude has the ideas, Tirion writes the code |
+| Judge | Three past periods, then one hidden period | Three weeks, two seeds, then one hidden week, as a separate Linux user |
+| Pull the plug | The worker is killed, finished steps are kept | The engine is killed, Omega carries on |
+
+    python -m http.server 4180 --directory app    # then open http://127.0.0.1:4180
+
+## What a full night leaves behind
 
 The morning report starts with the answer:
 
@@ -57,6 +82,16 @@ What did not go well:
 - The best model forecasts about 6% too little on days without stock-outs.
 - On 22 December the laptop fell asleep after 5 of the 6 hours. That run carried on when it woke up, but it is not a 6-hour run ([details](runs/README.md)).
 
+What keeps it going when nobody is there:
+
+- **Jobs outlive the engine.** Training and coding run on their own. After a restart the engine finds them again, and a lock stops the same job from starting twice (`engine/job.mjs`).
+- **Waiting is not failing.** When Claude is unavailable, the engine waits, until the reset time if the message names one. It never counts as a crash (`engine/job.mjs`).
+- **The GPU stays busy.** While one experiment trains, up to three more are prepared (`engine/loop.mjs`).
+- **It knows what fits.** Before a winner goes from 2,000 series to 50,000, the engine estimates time, memory and GPU. If that is too much, Tirion rewrites the code to fit (`engine/loop.mjs`).
+- **One bad experiment can't block the night.** After five starts without progress it is given up, with the reason saved (`engine/loop.mjs`).
+- **Generated code is never trusted.** Links, pipes, missing, infinite and negative forecasts are all refused (`runner/run.py`).
+- **No free looks.** A look at the hidden week is written down before the score is worked out, so a crash can't give one away (`judge/serve.py`).
+
 How we checked the system itself:
 
 - **Rules first.** `rules.json` was committed at 18:35 UTC on 22 December (`7b1b341`), before any model was scored.
@@ -71,7 +106,7 @@ How we checked the system itself:
 - **SonarQube Cloud** checks this project's own code on `main`, and winning code before a person merges it (see below). It does **not** check every experiment written during a run: they pass our leak check only, and the log says "not run" for their code quality.
 - **Claude** has the ideas during a run and is the model behind Tirion.
 
-**AI tools used besides Tirion:** Claude and Claude Code. Claude Code (Anthropic's coding agent) helped plan the project and wrote the instructions for Tirion. It reviewed Tirion's code, made small fixes, wrote a few scripts and tests, set up the services, ran the tests and wrote most of this text.
+**AI tools used besides Tirion:** Claude and Claude Code. Claude Code (Anthropic's coding agent) helped plan the project and wrote the instructions for Tirion. It reviewed Tirion's code, made small fixes, wrote a few scripts and tests, set up the services, ran the tests, wrote the app in `app/` and wrote most of this text. ElevenLabs made the voice and the music in the demo video.
 
 ### SonarQube before a winner is merged
 
@@ -107,6 +142,7 @@ The metric, the test weeks and the promotion rule are in [rules.json](rules.json
 | --- | --- |
 | `judge/` | Owns the hidden data, computes the scores, keeps a ledger of every hidden look |
 | `runner/` | Checks code for leaks and trains it in a sandbox |
+| `app/` | The four screens, the quick night and the replay of a real run |
 | `engine/` | Runs the steps, survives crashes, waits when Claude is unavailable |
 | `report/` | Business findings and the morning report |
 | `web/` | Live page, on this computer only |
@@ -130,12 +166,12 @@ You need Linux or WSL2, Python 3.12 with `uv`, Node 24, `bubblewrap`, Claude Cod
 Tests:
 
     python -m pytest judge runner report ops
+    node --test app/app.test.mjs
     node --test engine/engine.test.mjs engine/loop.test.mjs web/web.test.mjs
 
-## Not built yet
+## Next
 
-- **Starting a project with your own data.** Today the dataset, the test weeks and the rules are set up by hand for one public dataset. There is no screen to upload a file, name its columns and set the forecast length.
-- **A data check screen.** Nothing checks a new file for missing days, double rows or columns that would give the answer away.
+A full night on your own file, started from the New project screen. Today the full engine is set up by hand for one public dataset.
 
 ## Limits
 

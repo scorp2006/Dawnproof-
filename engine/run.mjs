@@ -268,7 +268,7 @@ function record() {
 // ---- the workflow
 const work = {
   propose, write_code: writeCode, check,
-  code_quality: () => ({ status: "not run", reason: "SonarQube is not connected yet" }),
+  code_quality: () => ({ status: "not run", reason: "Only winning code goes through SonarQube (engine/gate.mjs)" }),
   train, judge, record,
 };
 const lanes = stage ? [stage] : Object.keys(STAGES), names = lanes.flatMap((l) => STAGES[l]);
