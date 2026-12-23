@@ -14,10 +14,10 @@ export function newProject() {
     say.textContent = "";
     fields();
   };
-  const read = async (file) => {
+  const read = (file) => {
     if (!file) return;
     if (file.size > LIMIT) { say.textContent = "This file is over 40 MB. Try a smaller part of it."; return; }
-    load(await file.text(), file.name);
+    file.text().then((text) => load(text, file.name)).catch(() => { say.textContent = "This file could not be read. Save it as a CSV and try again."; });
   };
   function picker() {
     const input = h("input", { type: "file", accept: ".csv,.txt,.tsv,text/csv", onchange: () => read(input.files[0]) });
