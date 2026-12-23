@@ -1,0 +1,472 @@
+import json
+import math
+import os
+
+import numpy as np
+import pandas as pd
+import torch
+
+STATIC = ["store", "product", "city", "group", "cat1", "cat2", "cat3"]
+WEATHER = ["rain", "temperature", "humidity", "wind"]
+PAD, SEQ, ORIGINS, BATCH, M, K, HIDDEN = 56, 28, 120, 4096, 3, 8, 256
+LR, WD, DROP = 2e-3, 1e-4, 0.1
+ENDS = (4, 6, 8)
+SIBS, CHUNK = 12, 4096
+FLAGS = {"store": 0, "cat3": 6, "cat2": 5, "cat1": 4, "product": 1}  # positions in STATIC
+
+
+def _lr(t):
+    """Learning rate at t epochs, 0 < t <= ENDS[-1]."""
+    start, end = next((a, b) for a, b in zip((0,) + ENDS, ENDS) if t <= b)
+    lo, top, warm = (0.1, 1.0, 0.5) if start == 0 else (0.02, 0.6, 0.25)
+    u = t - start
+    if u < warm:
+        return LR * (lo + (top - lo) * u / warm)
+    cos = 0.5 * (1 + math.cos(math.pi * (u - warm) / (end - start - warm)))
+    return LR * (0.02 + (top - 0.02) * cos)
+
+
+def _ridge(X, y, lam=1.0):
+    return np.linalg.solve(X.T @ X + lam * np.eye(X.shape[1]), X.T @ y)
+
+
+def _siblings(static, mean_clean, series):
+    """Index, mask and relation flags [series, SIBS]; ranked by closeness, mean clean sales, id."""
+    S = len(static)
+    rank = pd.Series(np.lexsort((pd.factorize(series, sort=True)[0], -mean_clean)))
+    idx = np.zeros((S, SIBS), np.int64)
+    mask = np.zeros((S, SIBS), bool)
+    # one store at a time, members already in tie-break order; never a series x series array
+    for _, group in rank.groupby(static[rank, FLAGS["store"]]):
+        g = group.to_numpy()
+        for start in range(0, len(g), 1024):
+            rows = g[start:start + 1024]
+            level = np.full((len(rows), len(g)), 3, np.int8)
+            for value, name in ((2, "cat1"), (1, "cat2"), (0, "cat3")):
+                col = static[:, FLAGS[name]]
+                level[col[rows, None] == col[g]] = value
+            level[np.arange(len(rows)), start + np.arange(len(rows))] = 9  # itself
+            order = np.argsort(level, axis=1, kind="stable")[:, :SIBS]
+            take = order.shape[1]
+            mask[rows, :take] = np.take_along_axis(level, order, 1) < 9
+            idx[rows, :take] = g[order]
+    idx[~mask] = 0
+    # fill free slots with the same product in other stores of the same city (column 2)
+    product = FLAGS["product"]
+    peers = {key: group.to_numpy() for key, group in rank.groupby([static[rank, 2], static[rank, product]])}
+    for i in np.flatnonzero(~mask.all(1)):
+        n = mask[i].sum()
+        other = peers[static[i, 2], static[i, product]]
+        other = other[static[other, 0] != static[i, 0]][:SIBS - n]
+        idx[i, n:n + len(other)] = other
+        mask[i, n:n + len(other)] = True
+    flags = np.stack([(static[idx, j] == static[:, None, j]) & mask for j in FLAGS.values()], -1)
+    return idx, mask, flags.astype(np.float32)
+
+
+def _prepare(history, future):
+    """Grid, deterministic fits and per-(series, origin) tensors, all with cutoff T."""
+    hd = pd.to_datetime(history["date"]).dt.normalize()
+    fd = pd.to_datetime(future["date"]).dt.normalize()
+    first, last = hd.min(), hd.max()
+    both = pd.concat([history[["series"] + STATIC], future[["series"] + STATIC]], ignore_index=True)
+    codes, series = pd.factorize(both["series"])
+    S, n = len(series), len(history)
+    static = np.zeros((S, len(STATIC)), np.int64)
+    cards = []
+    for j, col in enumerate(STATIC):
+        c, uniq = pd.factorize(both[col], use_na_sentinel=False)
+        static[codes, j] = c
+        cards.append(len(uniq))
+
+    D = PAD + (last - first).days + 1
+    T = D - 1
+    si, di = codes[:n], PAD + (hd - first).dt.days.to_numpy()
+    fs, fh = codes[n:], (fd - last).dt.days.to_numpy() - 1
+    assert ((fh >= 0) & (fh < 7)).all(), "future dates must be the 7 days after history"
+
+    def grid(col):
+        g = np.zeros((S, D))
+        g[si, di] = np.nan_to_num(history[col].to_numpy(float))
+        return g
+
+    obs = np.zeros((S, D), bool)
+    obs[si, di] = history["sales"].notna().to_numpy()
+    sales = np.maximum(grid("sales"), 0)
+    stock = grid("stockout_hours")
+    clean = obs & (stock == 0)
+    disc = grid("discount")
+    present = np.zeros((S, D), bool)
+    present[si, di] = True
+    xref = (disc * present).sum(1) / np.maximum(present.sum(1), 1)
+    xref[present.sum(1) == 0] = disc[present].mean()
+    disc = np.where(present, disc, xref[:, None])
+
+    # holiday per series and day, forecast week appended; gaps take the date's mean flag
+    hol = np.full((S, D + 7), np.nan)
+    hol[si, di] = history["holiday"].to_numpy(float)
+    hol[fs, D + fh] = future["holiday"].to_numpy(float)
+    count = np.isfinite(hol).sum(0)
+    by_date = np.nansum(hol, 0) / np.maximum(count, 1)
+    hol = np.where(np.isfinite(hol), hol, by_date)
+
+    # discount lift beta and holiday table H2, per cat1
+    cat = static[:, STATIC.index("cat1")]
+    n_clean = clean.sum(1)
+    glob = max(sales[clean].mean() if clean.any() else sales[obs].mean(), 1e-3)
+    mean_s = np.where(n_clean > 0, (sales * clean).sum(1) / np.maximum(n_clean, 1), glob)
+    use = clean & (sales > 0)
+    rel = np.log(np.where(use, sales, 1) / np.maximum(mean_s, 1e-3)[:, None])
+    dx = disc - xref[:, None]
+    beta, h2 = np.zeros(cards[4]), np.zeros(cards[4])
+    for c in range(cards[4]):
+        w = use & (cat == c)[:, None]
+        if not w.any():
+            continue
+        x, y = dx[w], rel[w]
+        x, y = x - x.mean(), y - y.mean()
+        beta[c] = np.clip(x @ y / (x @ x + 1.0), -5, 5)
+        r = y - beta[c] * x
+        on = hol[:, :D][w] > 0
+        if on.any() and (~on).any():
+            h2[c] = (r[on].mean() - r[~on].mean()) * on.sum() / (on.sum() + 50)
+
+    def factor(x, hflag, rows):
+        c = cat[rows]
+        shape = (-1,) + (1,) * (x.ndim - 1)
+        return np.exp(np.clip(beta[c].reshape(shape) * (x - xref[rows].reshape(shape))
+                              + h2[c].reshape(shape) * hflag, -2, 2))
+
+    past_factor = factor(disc, hol[:, :D], np.arange(S))
+    u = sales / past_factor
+
+    def window(values, w):
+        cs = np.concatenate([np.zeros((S, 1)), values.cumsum(1)], 1)
+        out = np.zeros((S, D))
+        out[:, w - 1:] = cs[:, w:] - cs[:, :-w]
+        return out
+
+    fallback = np.where(n_clean > 0, (u * clean).sum(1) / np.maximum(n_clean, 1), glob)[:, None]
+    level = []
+    for w in (56, 28, 7):
+        num, den = window(u * clean, w), window(clean.astype(float), w)
+        fallback = np.where(den > 0, num / np.maximum(den, 1), fallback)
+        level.append(fallback)
+    m, L, L7 = level
+    m = np.maximum(m, 1e-3)
+
+    # ridge discount forecast xhat, one fit per horizon, targets up to T
+    x7, x28 = window(disc, 7) / 7, window(disc, 28) / 28
+
+    def xfeat(o, h):
+        one = np.ones((S, len(o)))
+        return np.stack([one, disc[:, o], x7[:, o], x28[:, o], disc[:, o + h - 7],
+                         hol[:, o + h], hol[:, o + h - 7]], -1)
+
+    origins = np.append(np.arange(max(PAD, T - ORIGINS), T), T)
+    xhat = np.zeros((S, len(origins), 7))
+    for h in range(1, 8):
+        o = np.arange(PAD, D - h)
+        X = xfeat(o, h)
+        keep = present[:, o + h] & present[:, o]
+        w = _ridge(X[keep], disc[:, o + h][keep] - disc[:, o][keep]) if keep.any() else np.zeros(X.shape[-1])
+        xhat[:, :, h - 1] = disc[:, origins] + xfeat(origins, h) @ w
+
+    target = origins[:, None] + np.arange(1, 8)
+    F = factor(xhat, hol[:, target], np.arange(S))
+    real = target <= T
+    at = np.minimum(target, T)
+    y = sales[:, at]
+    mask = clean[:, at] & real
+
+    # gamma: baseline-only absolute error on the weekly origins before T
+    past = [j for j, o in enumerate(origins) if (T - o) in (7, 14, 21, 28)]
+    errors = []
+    for gamma in np.linspace(0, 1, 11):
+        base = ((1 - gamma) * L[:, origins] + gamma * L7[:, origins])[..., None] * F
+        errors.append((np.abs(base - y)[:, past] * mask[:, past]).sum())
+    gamma = np.linspace(0, 1, 11)[int(np.argmin(errors))]
+    c = ((1 - gamma) * L[:, origins] + gamma * L7[:, origins])[..., None] * F
+
+    mo = m[:, origins]
+    n28 = window(clean.astype(float), 28)[:, origins] / 28
+    cont = np.concatenate([np.stack([np.log1p(mo), L[:, origins] / mo, L7[:, origins] / mo,
+                                     np.repeat(xref[:, None], len(origins), 1), n28], -1),
+                           xhat, c / mo[..., None]], -1)
+
+    channels = [u, clean, stock / 24, disc, grid("activity"), hol[:, :D], obs]
+    seq = np.empty((S, D, len(channels) + len(WEATHER)), np.float32)
+    for i, values in enumerate(channels):
+        seq[..., i] = values
+    for i, col in enumerate(WEATHER, len(channels)):
+        g = grid(col)
+        mu, sd = g[present].mean(), g[present].std() + 1e-6
+        seq[..., i] = np.where(present, (g - mu) / sd, 0)
+    weekday = (first.dayofweek + origins - PAD) % 7
+    clean_sum = np.where(n_clean > 0, mean_s, 0)  # series without a clean day rank last
+    sib, sib_mask, flags = _siblings(static, clean_sum, series)
+    return dict(
+        seq=seq, static=static, cards=cards + [7],
+        cont=cont.astype(np.float32), hol=hol[:, target].astype(np.float32), c=c.astype(np.float32),
+        y=y.astype(np.float32), mask=mask, s=mo.astype(np.float32), origins=origins, weekday=weekday,
+        sib=sib, sib_mask=sib_mask, flags=flags,
+        daily=np.stack([obs, obs & (stock > 0), stock * obs / 24, clean, sales * clean,
+                        past_factor * clean, disc]),
+        level=L[:, origins],
+        fs=fs, fh=fh, T=T, last=last, gamma=float(gamma),
+        holidays_last=int((by_date[max(D - 7, PAD):D] > 0).sum()),
+        holidays_next=int((by_date[D:] > 0).sum()))
+
+
+def _states(daily, level, mo, origins):
+    """[series, origin, 10] stock-out, surprise and discount states from days <= origin."""
+    obs, out, hours, clean, sales, expected, disc = daily
+    total = torch.nn.functional.pad(daily.cumsum(-1), (1, 0))
+
+    def roll(i, w):
+        return total[i][:, origins + 1] - total[i][:, origins + 1 - w]
+
+    def share(i, w):
+        return roll(i, w) / roll(0, w).clamp_min(1)
+
+    def surprise(w):
+        ratio = roll(4, w).clamp_min(1e-6) / (level * roll(5, w)).clamp_min(1e-6)
+        return torch.where(roll(3, w) > 0, ratio.log().clamp(-2, 2), 0.0)
+
+    return torch.stack([share(1, 3), share(1, 7), share(1, 28), share(2, 7), out[:, origins],
+                        share(1, 7) - share(1, 28), surprise(7), surprise(28),
+                        roll(6, 7) / 7 - roll(6, 28) / 28, mo.double().log1p()], -1).half()
+
+
+class Net(torch.nn.Module):
+    """M members in one batch, each with K submodels sharing weights (rank-1 sign vectors)."""
+
+    def __init__(self, cards, n_cont, n_seq, gens):
+        super().__init__()
+
+        def normal(shape, std):
+            return torch.nn.Parameter(torch.stack([torch.randn(shape, generator=g) * std for g in gens]))
+
+        def zeros(*shape):
+            return torch.nn.Parameter(torch.zeros(M, *shape))
+
+        dims = [min(16, (card + 1) // 2) for card in cards]
+        self.emb = torch.nn.ParameterList([normal((card, d), 0.1) for card, d in zip(cards, dims)])
+        self.ple_w = normal((n_cont, 16, 4), 0.25)
+        self.ple_b = normal((n_cont, 4), 0.1)
+        width = n_seq + sum(dims) + n_cont * 5 + 7
+        self.r = torch.nn.Parameter(torch.stack(
+            [torch.randint(0, 2, (K, width), generator=g) * 2.0 - 1 for g in gens]))
+        self.w1 = normal((width, HIDDEN), width ** -0.5)
+        self.w2 = normal((HIDDEN, HIDDEN), HIDDEN ** -0.5)
+        self.b1 = zeros(1, HIDDEN)
+        self.b2 = zeros(1, HIDDEN)
+        self.head = zeros(K, HIDDEN, 8)  # g_1..g_7 and k
+        self.bias = zeros(1, K, 8)
+
+        # sibling attention, created after the e66 parameters so those keep e66's initial values
+        def linear(n_in, n_out):
+            return torch.nn.ParameterList([normal((n_in, n_out), n_in ** -0.5), zeros(1, n_out)])
+
+        self.cat_emb = normal((cards[4], 8), 0.1)
+        self.token1, self.token2 = linear(16, 32), linear(32, 32)
+        self.query = linear(18, 32)
+        self.null_k, self.null_v = normal((2, 16), 0.25), zeros(2, 16)
+        self.use = linear(65, 24)
+        self.proj = linear(HIDDEN, 16)
+        self.v1 = linear(47, 32)
+        self.v2 = torch.nn.ParameterList([zeros(32, 1), zeros(1, 1)])
+
+    @staticmethod
+    def linear(x, layer):
+        w, b = layer
+        return (x.flatten(1, -2) @ w + b).view(*x.shape[:-1], w.shape[-1])
+
+    def siblings(self, own, tok, valid, cat1):
+        gelu, linear = torch.nn.functional.gelu, self.linear
+        member = torch.arange(M, device=own.device)[:, None]
+        kv = linear(gelu(linear(tok, self.token1)), self.token2).unflatten(-1, (2, 16))  # M,B,N,2,16
+        q = linear(torch.cat([own, self.cat_emb[member, cat1]], -1), self.query).unflatten(-1, (2, 16))
+        score = torch.einsum("mbhd,mbnhd->mbhn", q, kv).masked_fill(~valid[:, :, None], -1e4)
+        null = torch.einsum("mbhd,mhd->mbh", q, self.null_k)
+        weight = (torch.cat([score, null[..., None]], -1).float() / 4).softmax(-1)
+        attended = (torch.einsum("mbhn,mbnhd->mbhd", weight[..., :-1], kv.float())
+                    + weight[..., -1:] * self.null_v[:, None])
+        count = valid.sum(-1, keepdim=True)
+        mean = (kv * valid[..., None, None]).sum(2) / count.clamp_min(1)[..., None]
+        z = torch.cat([attended.flatten(2), mean.flatten(2), count / SIBS], -1)
+        return gelu(linear(z, self.use)), weight
+
+    def forward(self, seq, ids, ple, raw, hol, own, tok, valid, gens=None):
+        B = seq.shape[1]
+        member = torch.arange(M, device=seq.device)[:, None]
+        emb = [table[member, ids[..., j]] for j, table in enumerate(self.emb)]
+        num = torch.relu(torch.einsum("mbfj,mfju->mbfu", ple, self.ple_w) + self.ple_b[:, None])
+        x = torch.cat([seq, *emb, num.flatten(2), raw, hol], -1)
+        x = (x[:, :, None] * self.r[:, None]).flatten(1, 2)
+        for w, b in ((self.w1, self.b1), (self.w2, self.b2)):
+            x = torch.relu(torch.bmm(x, w) + b)
+            if gens is not None:
+                keep = torch.stack([torch.rand(x.shape[1:], generator=g, device=x.device) for g in gens]) >= DROP
+                x = x * keep / (1 - DROP)
+        x = x.view(M, B, K, HIDDEN)
+        out = torch.einsum("mbkh,mkho->mbko", x, self.head).float() + self.bias
+
+        sib, weight = self.siblings(own, tok, valid, ids[..., STATIC.index("cat1")])
+        rep = torch.cat([sib, self.linear(x.mean(2), self.proj)], -1)
+        onehot = torch.eye(7, device=x.device).expand(M, B, 7, 7)
+        rep = torch.cat([rep[:, :, None].expand(-1, -1, 7, -1), onehot], -1)
+        v = self.linear(torch.nn.functional.gelu(self.linear(rep, self.v1)), self.v2)[..., 0]
+        return out[..., :7], out[..., 7:], v.float(), weight
+
+
+def fit_predict(history, future, seed, workdir):
+    started = pd.Timestamp.now()
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    np.random.seed(seed % 2 ** 32)
+    cuda = torch.cuda.is_available()
+    device = "cuda" if cuda else "cpu"
+    if cuda:
+        torch.cuda.reset_peak_memory_stats()
+    data = _prepare(history, future)
+    T, origins, S = data["T"], data["origins"], len(data["static"])
+    now = len(origins) - 1
+    train = np.argwhere(data["mask"][:, :now].any(-1))
+    assert len(train), "no clean training targets in history"
+
+    # quantile edges and standardisation from training samples
+    pick = np.random.default_rng(seed).choice(len(train), min(len(train), 100_000), replace=False)
+    sample = data["cont"][train[pick, 0], train[pick, 1]]
+    edges = np.quantile(sample, np.linspace(0, 1, 17), axis=0).T.astype(np.float32)
+    mean, std = sample.mean(0), sample.std(0) + 1e-6
+
+    def move(a):
+        return torch.as_tensor(a, device=device)
+
+    t = {k: move(data[k]) for k in
+         ("seq", "static", "cont", "hol", "c", "y", "mask", "s", "sib", "sib_mask", "flags")}
+    edges, mean, std = move(edges), move(mean), move(std)
+    origin_t, weekday = move(origins), move(data["weekday"])
+    state_t = torch.cat([_states(move(data["daily"][:, a:a + CHUNK]).double(), move(data["level"][a:a + CHUNK]),
+                                 t["s"][a:a + CHUNK], origin_t) for a in range(0, S, CHUNK)])
+    lags = torch.arange(-SEQ + 1, 1, device=device)
+
+    def run(net, s, j, gens=None):
+        seq = t["seq"][s[..., None], origin_t[j][..., None] + lags]
+        seq = torch.cat([seq[..., :1] / t["s"][s, j][..., None, None], seq[..., 1:]], -1).flatten(2)
+        ids = torch.cat([t["static"][s], weekday[j][..., None]], -1)
+        cont = t["cont"][s, j]
+        lo, width = edges[:, :-1], (edges[:, 1:] - edges[:, :-1]).clamp_min(1e-6)
+        ple = ((cont[..., None] - lo) / width).clamp(0, 1)
+        hol = t["hol"][s, j]
+        sib, jj = t["sib"][s], j[..., None]
+        ratio = (t["s"][sib, jj] / t["s"][s, j][..., None]).log().clamp(-3, 3)
+        tok = torch.cat([state_t[sib, jj].float(), t["flags"][s], ratio[..., None]], -1)
+        with torch.autocast(device, dtype=torch.float16, enabled=cuda):
+            g, k, v, weight = net(seq, ids, ple, (cont - mean) / std, hol, state_t[s, j].float(),
+                                  tok, t["sib_mask"][s], gens)
+        yhat = t["c"][s, j][:, :, None] * torch.exp((g + v[:, :, None] + hol[:, :, None] * k).clamp(-2, 2))
+        return yhat, g, v, weight
+
+    net = Net(data["cards"], data["cont"].shape[-1], SEQ * data["seq"].shape[-1],
+              [torch.Generator().manual_seed(seed * 100 + i) for i in range(M)]).to(device)
+    gens = [torch.Generator(device).manual_seed(seed * 100 + i) for i in range(M)]
+    perms = [torch.Generator().manual_seed(seed * 100 + i) for i in range(M)]
+    opt = torch.optim.AdamW(net.parameters(), lr=LR, weight_decay=WD)
+    scaler = torch.amp.GradScaler(device, enabled=cuda)
+    train = move(train)
+    steps = math.ceil(len(train) / BATCH)
+    now_s = torch.arange(S, device=device)
+    snaps, log, done = [], [], 0
+
+    key = f"{seed}_{data['last']:%Y%m%d}_{len(history)}_{len(train)}_{float(history['sales'].sum()):.3f}"
+    path = workdir / f"ckpt_{key}.pt"
+    if path.exists():
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        net.load_state_dict(state["net"])
+        opt.load_state_dict(state["opt"])
+        scaler.load_state_dict(state["scaler"])
+        for g, saved in zip(gens + perms, state["rng"]):
+            g.set_state(saved)
+        snaps = [p.to(device) for p in state["snaps"]]
+        log, done = state["log"], state["epoch"]
+
+    for epoch in range(done, ENDS[-1]):
+        order = torch.stack([torch.randperm(len(train), generator=g) for g in perms]).to(device)
+        total = torch.zeros((), device=device)
+        for step in range(steps):
+            for group in opt.param_groups:
+                group["lr"] = _lr(epoch + (step + 1) / steps)
+            batch = train[order[:, step * BATCH:(step + 1) * BATCH]]
+            s, j = batch[..., 0], batch[..., 1]
+            yhat = run(net, s, j, gens)[0]
+            mask = t["mask"][s, j]
+            num = (mask[:, :, None] * (t["y"][s, j][:, :, None] - yhat).abs()).sum((1, 3))
+            den = (mask * t["s"][s, j][..., None]).sum((1, 2))
+            loss = (num / den[:, None]).mean(1).sum()
+            opt.zero_grad(set_to_none=True)
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            params = [p for p in net.parameters() if p.grad is not None]
+            norm = sum(p.grad.flatten(1).pow(2).sum(1) for p in params).sqrt()
+            clip = (1.0 / (norm + 1e-6)).clamp(max=1)
+            for p in params:
+                p.grad.mul_(clip.view((M,) + (1,) * (p.ndim - 1)))
+            scaler.step(opt)
+            scaler.update()
+            total += loss.detach() / M
+        if epoch + 1 in ENDS:
+            with torch.no_grad():
+                preds = []
+                for chunk in now_s.split(BATCH):
+                    s = chunk.expand(M, -1)
+                    preds.append(run(net, s, torch.full_like(s, now))[0])
+                pred = torch.cat(preds, 1).permute(0, 2, 1, 3).flatten(0, 1).clamp_min(0)  # (M*K, S, 7)
+            snaps.append(pred)
+            log.append({"epoch": epoch + 1, "train_loss": float(total) / steps})
+        state = {"net": net.state_dict(), "opt": opt.state_dict(), "scaler": scaler.state_dict(),
+                 "rng": [g.get_state() for g in gens + perms], "snaps": snaps, "log": log, "epoch": epoch + 1}
+        torch.save(state, path.with_suffix(".tmp"))
+        os.replace(path.with_suffix(".tmp"), path)
+
+    def median(x):
+        x = x.sort(0).values
+        return (x[(len(x) - 1) // 2] + x[len(x) // 2]) / 2
+
+    rows_s, rows_h = move(data["fs"]), move(data["fh"])
+    out = median(torch.cat(snaps))[rows_s, rows_h].clamp_min(0)
+    medians = torch.stack([median(p)[rows_s, rows_h] for p in snaps])
+    base = t["c"][rows_s, now, rows_h].sum().clamp_min(1e-9)
+    for entry, row in zip(log, medians):
+        entry["forecast_over_baseline"] = float(row.sum() / base)
+    gaps = [(medians[a] - medians[b]).abs().mean() for a, b in ((0, 1), (0, 2), (1, 2))]
+
+    # diagnosis at the forecast origin with the final network
+    with torch.no_grad():
+        abs_g, abs_v, slots = [], [], []
+        for chunk in now_s.split(BATCH):
+            s = chunk.expand(M, -1)
+            _, g, v, weight = run(net, s, torch.full_like(s, now))
+            abs_g.append(g.abs().permute(1, 0, 2, 3).cpu())
+            abs_v.append(v.abs().permute(1, 0, 2).cpu())
+            slots.append(weight.mean((0, 2)).cpu())  # series, SIBS + null
+        slots = torch.cat(slots)
+        on_flag = (slots[:, :-1, None] * t["flags"].cpu()).sum(1).mean(0)
+    same_store = t["flags"][..., 0].sum(1).long()
+    report = {
+        "snapshots": log,
+        "snapshot_spread": float(sum(gaps) / 3 / medians.mean().clamp_min(1e-9)),
+        "holidays_last_week": data["holidays_last"],
+        "holidays_forecast_week": data["holidays_next"],
+        "gamma": data["gamma"],
+        "same_store_sibling_counts": torch.bincount(same_store, minlength=SIBS + 1).tolist(),
+        "attention_null": float(slots[:, -1].mean()),
+        "attention_by_relation": {name: float(x) for name, x in zip(FLAGS, on_flag)},
+        "median_abs_v": float(torch.cat(abs_v).median()),
+        "median_abs_g": float(torch.cat(abs_g).median()),
+        "peak_gpu_bytes": torch.cuda.max_memory_allocated() if cuda else 0,
+        "seconds": (pd.Timestamp.now() - started).total_seconds(),
+    }
+    (workdir / f"log_{key}.json").write_text(json.dumps(report))
+    return np.nan_to_num(out.cpu().numpy().astype(float), posinf=0.0)

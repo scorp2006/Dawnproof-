@@ -1,0 +1,35 @@
+{
+  "id": "e70-full-final",
+  "kind": "final",
+  "experiment": "e70-full",
+  "scope": "full",
+  "status": "scored",
+  "problems": [],
+  "scores": {
+    "hidden_1": {
+      "wape_clean": 0.2885711779531463,
+      "wape_all": 0.3446669518553952,
+      "bias_clean": 0.021372906792177432,
+      "bias_all": 0.06372189743683547
+    },
+    "hidden_2": {
+      "wape_clean": 0.2890106281115996,
+      "wape_all": 0.34468170829430583,
+      "bias_clean": 0.012641905667733253,
+      "bias_all": 0.05280536207145181
+    }
+  },
+  "mean": {
+    "wape_clean": 0.288790903032373,
+    "wape_all": 0.3446743300748505,
+    "bias_clean": 0.017007406229955342,
+    "bias_all": 0.05826362975414364
+  },
+  "best_before": null,
+  "gain": null,
+  "noise": null,
+  "promoted": false,
+  "looks_used": 2,
+  "looks_max": 3,
+  "rules_sha256": "b8cbb7303312b57500cd0f2e94829c8dfcfd2f06c6c4be844e45c5dc5b3e95d9"
+}

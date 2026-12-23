@@ -14,7 +14,7 @@ The live page while a run is going:
 
 ![The live page: best scores so far, time running, the experiment being trained and the latest steps](docs/img/live.png)
 
-Both pictures are from 23 December, while the second long run was going.
+Both pictures are from the run of 23 December. The report is the finished one ([all of it](runs/2026-12-23/report/report.md)). The live page was taken while the run was going.
 
 ## Why
 
@@ -36,22 +36,26 @@ Omega runs these steps as a durable workflow. Every step is saved before the nex
 
 ## Results so far
 
-From the run of 22 December, on all 50,000 series ([log](runs/README.md)). Lower is better.
+From the run of 23 December, on all 50,000 series ([log](runs/2026-12-23), [report](runs/2026-12-23/report/report.md)). It ran for 6.26 hours with no restart and no gap, and nobody touched the engine. Lower is better.
 
 | | Error (`wape_clean`) |
 | --- | --- |
 | Best simple baseline (average of the last four same weekdays) | 0.3834 |
-| Best model, a small neural network that estimates coming discounts | **0.3052** |
+| Best model of the night before, `e9-full` | 0.3052 |
+| Best model now, `e70-full` | **0.3029** |
 
-That is about 20% less error, averaged over three test weeks and two seeds. On the hidden week, which it had never seen, the same model scored 0.2879. The baseline was not scored on that week, so this number shows that the model did not collapse, not how much it gained.
+That is about 21% less error than the baseline, averaged over three test weeks and two seeds. The model is a small neural network. It estimates the coming discounts and looks at up to 12 related products, to see whether their stock-outs pushed buyers its way.
+
+On the hidden week, which chose no model, it scored 0.2888. The night before, `e9-full` scored 0.2879 there, so the small step from 0.3052 to 0.3029 did not show up on that week. The baseline was not scored on it, so these numbers show that the models did not collapse, not how much they gained.
 
 **About the discounts.** The model is never given the real discounts of the days it forecasts. It guesses them from past discounts only, then adjusts its forecast to that guess. The leak check rejects code that reads the real ones.
 
 What did not go well:
 
-- 59 of 66 experiments were not better, and one failed.
-- The last step on the full data was a close call: a gain of 0.0082 against noise of 0.0081.
-- The laptop fell asleep after 5 of the 6 hours. The run carried on when it woke up.
+- 25 of 29 experiments were not better. In the run of 22 December it was 59 of 66, and one failed.
+- The best model won by a close call: a gain of 0.0023 against noise of 0.0022. Another one, `e66-full`, had a slightly lower average (0.3026) but was not promoted, because its gain did not beat the noise.
+- The best model forecasts about 6% too little on days without stock-outs.
+- On 22 December the laptop fell asleep after 5 of the 6 hours. That run carried on when it woke up, but it is not a 6-hour run ([details](runs/README.md)).
 
 How we checked the system itself:
 

@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="chart" viewBox="0 0 900 674" role="img" aria-labelledby="chart-title chart-desc">
+<title id="chart-title">Scores of the experiments in this run</title>
+<desc id="chart-desc">Sample data and full data in separate panels, over local time. Lower is better. Filled dots were promoted, hollow dots were not better. The line is the best score that passed the test.</desc>
+<style>:root{color-scheme:light dark;--ink:#1c2330;--back:#fbfaf7;--sun:#c98a0c}
+@media (prefers-color-scheme:dark){:root{--ink:#e8eaf0;--back:#10141f;--sun:#f2b632}}
+.back{fill:var(--back)}svg.chart{font:16px system-ui,sans-serif;fill:var(--ink)}
+.chart .grid{stroke:var(--ink);opacity:.15}.chart .best{fill:none;stroke:var(--sun);stroke-width:3}
+.chart .won{fill:var(--ink)}.chart .lost{fill:var(--back);stroke:var(--ink);stroke-width:1.5}
+.chart .head{font-weight:600}</style>
+<rect class="back" width="900" height="674"/>
+<text class="head" x="0" y="20">Sample data: error score (wape_clean), lower is better</text>
+<text x="0" y="42">Simple forecast: 0.3886 (not drawn)</text>
+<line class="grid" x1="62" x2="778" y1="226.6" y2="226.6"/><text x="54" y="231.6" text-anchor="end">0.31</text>
+<line class="grid" x1="62" x2="778" y1="161.2" y2="161.2"/><text x="54" y="166.2" text-anchor="end">0.32</text>
+<line class="grid" x1="62" x2="778" y1="95.8" y2="95.8"/><text x="54" y="100.8" text-anchor="end">0.33</text>
+<line class="grid" x1="174.7" x2="174.7" y1="62" y2="272"/><text x="174.7" y="294" text-anchor="middle">16:00</text>
+<line class="grid" x1="403.3" x2="403.3" y1="62" y2="272"/><text x="403.3" y="294" text-anchor="middle">18:00</text>
+<line class="grid" x1="631.9" x2="631.9" y1="62" y2="272"/><text x="631.9" y="294" text-anchor="middle">20:00</text>
+<path class="best" d="M62 241.1H147.0V246.4H457.1V255.9H631.6V257.5H778"/><text x="784" y="255.5">best that</text><text x="784" y="273.5">passed the test</text>
+<circle class="lost" cx="135.8" cy="220.7" r="5"><title>e68: 0.3109, not better</title></circle>
+<circle class="lost" cx="141.7" cy="233.9" r="5"><title>e69: 0.3089, not better</title></circle>
+<circle class="won" cx="147.0" cy="246.4" r="5"><title>e70: 0.3070, promoted</title></circle>
+<circle class="lost" cx="163.1" cy="200.4" r="5"><title>e71: 0.3140, not better</title></circle>
+<circle class="lost" cx="240.4" cy="242.3" r="5"><title>e72: 0.3076, not better</title></circle>
+<circle class="lost" cx="246.9" cy="255.1" r="5"><title>e73: 0.3056, not better</title></circle>
+<circle class="lost" cx="254.3" cy="238.3" r="5"><title>e74: 0.3082, not better</title></circle>
+<circle class="lost" cx="258.2" cy="188.1" r="5"><title>e75: 0.3159, not better</title></circle>
+<circle class="lost" cx="276.8" cy="222.8" r="5"><title>e76: 0.3106, not better</title></circle>
+<circle class="lost" cx="292.8" cy="254.1" r="5"><title>e77: 0.3058, not better</title></circle>
+<circle class="lost" cx="310.6" cy="246.2" r="5"><title>e78: 0.3070, not better</title></circle>
+<circle class="lost" cx="333.9" cy="193.4" r="5"><title>e79: 0.3151, not better</title></circle>
+<circle class="lost" cx="397.5" cy="251.0" r="5"><title>e80: 0.3063, not better</title></circle>
+<circle class="lost" cx="408.0" cy="222.0" r="5"><title>e81: 0.3107, not better</title></circle>
+<circle class="lost" cx="415.5" cy="252.9" r="5"><title>e82: 0.3060, not better</title></circle>
+<circle class="lost" cx="424.0" cy="250.4" r="5"><title>e83: 0.3064, not better</title></circle>
+<circle class="won" cx="457.1" cy="255.9" r="5"><title>e84: 0.3055, promoted</title></circle>
+<circle class="lost" cx="521.0" cy="125.0" r="5"><title>e85: 0.3255, not better</title></circle>
+<circle class="lost" cx="576.3" cy="250.0" r="5"><title>e86: 0.3064, not better</title></circle>
+<circle class="lost" cx="580.5" cy="253.0" r="5"><title>e87: 0.3060, not better</title></circle>
+<circle class="lost" cx="611.8" cy="250.7" r="5"><title>e88: 0.3063, not better</title></circle>
+<circle class="won" cx="631.6" cy="257.5" r="5"><title>e89: 0.3053, promoted</title></circle>
+<circle class="lost" cx="666.0" cy="76.5" r="5"><title>e90: 0.3330, not better</title></circle>
+<circle class="lost" cx="725.7" cy="254.7" r="5"><title>e91: 0.3057, not better</title></circle>
+<circle class="lost" cx="749.3" cy="249.5" r="5"><title>e92: 0.3065, not better</title></circle>
+<text x="111.6" y="251.4">e70</text>
+<text x="466.1" y="244.9">e84</text>
+<text x="640.6" y="246.5">e89</text>
+<text x="675.0" y="81.5">e90</text>
+<text class="head" x="0" y="340">Full data: error score (wape_clean), lower is better</text>
+<text x="0" y="362">Simple forecast: 0.3834 (not drawn)</text>
+<line class="grid" x1="62" x2="778" y1="548.2" y2="548.2"/><text x="54" y="553.2" text-anchor="end">0.303</text>
+<line class="grid" x1="62" x2="778" y1="478.3" y2="478.3"/><text x="54" y="483.3" text-anchor="end">0.304</text>
+<line class="grid" x1="62" x2="778" y1="408.4" y2="408.4"/><text x="54" y="413.4" text-anchor="end">0.305</text>
+<line class="grid" x1="174.7" x2="174.7" y1="382" y2="592"/><text x="174.7" y="614" text-anchor="middle">16:00</text>
+<line class="grid" x1="403.3" x2="403.3" y1="382" y2="592"/><text x="403.3" y="614" text-anchor="middle">18:00</text>
+<line class="grid" x1="631.9" x2="631.9" y1="382" y2="592"/><text x="631.9" y="614" text-anchor="middle">20:00</text>
+<path class="best" d="M62 396.5H236.7V557.9H778"/><text x="784" y="555.9">best that</text><text x="784" y="573.9">passed the test</text>
+<circle class="lost" cx="132.5" cy="577.5" r="5"><title>e66-full: 0.3026, not better</title></circle>
+<circle class="won" cx="236.7" cy="557.9" r="5"><title>e70-full: 0.3029, promoted</title></circle>
+<circle class="lost" cx="572.2" cy="547.7" r="5"><title>e84-full: 0.3030, not better</title></circle>
+<circle class="lost" cx="701.7" cy="502.3" r="5"><title>e89-full: 0.3037, not better</title></circle>
+<text x="157.3" y="562.9">e70-full</text>
+<text x="622.3" y="507.3">e89-full</text>
+<text x="0" y="644">Filled dot: passed the test. Hollow dot: did not. Across: local time.</text><text x="0" y="666">A hollow dot below the line had a better average, but its gain was too small to trust.</text>
+</svg>

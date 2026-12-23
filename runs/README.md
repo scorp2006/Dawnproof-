@@ -4,11 +4,26 @@ The files are copies of what the engine wrote while it ran. No line was edited. 
 
 ## 2026-12-23
 
-**This run is still finishing its last training. These files are a copy made at 15:34 UTC; the full log replaces them when it ends.**
+Started 23 Dec 09:30:51, planned for 6 hours, ended by itself at 15:46:40. Nobody touched the engine while it ran.
 
-Started 23 Dec 09:30:51, planned for 6 hours, and took no new work after 15:30:51. Nobody touched the engine while it ran. So far the log covers 6.01 hours, with no restart and no gap in `heartbeat.log` (one line every 10 seconds).
+- The log covers **6.26 hours**. The engine never restarted. `heartbeat.log` has one line every 10 seconds, and the longest wait between two lines is 34 seconds.
+- It took no new work after 15:30:51. After that it finished the training it was in and took its one look at the hidden week with the best model.
+- Three ideas (e93, e94, e95) had their code ready but were not trained in time.
 
-29 experiments got a result: 25 on the small sample, 4 on the full data. What is still running is the one look at the hidden week with the best model.
+29 experiments got a result: 25 on the small sample, 4 on the full data.
+
+| Result | Count |
+| --- | --- |
+| Promoted on the sample | 3 |
+| Promoted on the full data | 1 |
+| Not better | 25 |
+| Failed | 0 |
+
+Tirion stopped twice, once when the model provider ended its answer early and once because it asked for a permission it does not have. Both times the engine started it again and it finished.
+
+The best model, `e70-full`, scored 0.3029 on the test weeks (0.3834 for the best simple baseline) and 0.2888 on the hidden week. That was the second of three allowed looks at that week.
+
+The files are the same kinds as in the table below, plus `report/`: the morning report as the system wrote it. The downloads it names (the model, its forecasts and the notebook) are too big or not needed here, so they are not in this repository. The code of the model is.
 
 ## 2026-12-22
 

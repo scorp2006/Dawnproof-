@@ -857,3 +857,7 @@
 {"time":"2026-12-23T15:31:35.778Z","experiment":"e92","step":"record","event":"finished","detail":{"status":"ok"}}
 {"time":"2026-12-23T15:31:35.804Z","experiment":"e92","step":"loop","event":"ended","detail":{"lane":"finish"}}
 {"time":"2026-12-23T15:31:35.953Z","experiment":"e70-full","step":"loop","event":"hidden run launching","detail":{"attempt":1}}
+{"time":"2026-12-23T15:46:40.241Z","experiment":"e70-full","step":"loop","event":"hidden run done","detail":{"attempt":1,"retry_at":null,"cause":null}}
+{"time":"2026-12-23T15:46:40.255Z","experiment":"e70-full","step":"loop","event":"hidden look requested","detail":{"request":"e70-full-final"}}
+{"time":"2026-12-23T15:46:40.460Z","experiment":"e70-full","step":"loop","event":"hidden look scored","detail":null}
+{"time":"2026-12-23T15:46:40.460Z","experiment":null,"step":"loop","event":"finished","detail":null}
