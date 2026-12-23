@@ -64,7 +64,8 @@ def sandbox(experiment, cell, seed, cpu=False):
     environment = {"HOME": "/tmp", "PATH": "/usr/bin", "LD_LIBRARY_PATH": "/usr/lib/wsl/lib",  # NOSONAR
                    "CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1"}
     if cpu:
-        environment["CUDA_VISIBLE_DEVICES"] = ""
+        # One thread: with more, sums are added in another order each time and two trainings of the same code differ.
+        environment |= {"CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "MKL_CBWR": "COMPATIBLE"}
     gpu = [] if cpu else ["--dev-bind-try", "/dev/dxg", "/dev/dxg"]
     return ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
             *(arg for k, v in environment.items() for arg in ("--setenv", k, v)),

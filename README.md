@@ -64,10 +64,27 @@ How we checked the system itself:
 
 - **[Omega](https://github.com/future-agi/omega)** runs every experiment as a durable workflow (`engine/run.mjs`). It saves each finished step in SQLite and continues from there after a crash. An interrupted step starts again, so each step first looks for its own saved files and for a job that is still running.
 - **[Tirion](https://www.tirioncode.com)** writes the code. It wrote most of this project, and during a run it writes every experiment and shrinks winning ones to fit the full data. It works in one folder. If it asks for a permission, the try ends, because nobody is there to say yes.
-- **SonarQube Cloud** checks this project's own code on `main`. It does **not** check the experiments written during a run: they pass our leak check only, and the log says "not run" for their code quality.
+- **SonarQube Cloud** checks this project's own code on `main`, and winning code before a person merges it (see below). It does **not** check every experiment written during a run: they pass our leak check only, and the log says "not run" for their code quality.
 - **Claude** has the ideas during a run and is the model behind Tirion.
 
 **AI tools used besides Tirion:** Claude and Claude Code. Claude Code (Anthropic's coding agent) helped plan the project and wrote the instructions for Tirion. It reviewed Tirion's code, made small fixes, wrote a few scripts and tests, set up the services, ran the tests and wrote most of this text.
+
+### SonarQube before a winner is merged
+
+This is for **winning code only**, and a person starts it. It was added after the long runs and was not part of them.
+
+1. `engine/gate.mjs`, a durable Omega workflow, puts the winner's code on its own branch. `ops/publish_gate.sh` pushes the branch and opens a draft pull request.
+2. The workflow waits until SonarQube Cloud has checked exactly that commit.
+3. If SonarQube finds anything, even with a passing gate, Tirion gets the findings and fixes them. Comments that silence the check are refused.
+4. Then the old and the new code are both trained, on the sample data, one test week, one seed and one CPU core. The fix only counts if every forecast is the same and the leak check still passes.
+5. The fix goes back to SonarQube, for up to three rounds. When nothing is left, the pull request is marked ready. **It is never merged by itself.**
+
+First real try: [pull request 1](https://github.com/scorp2006/Dawnproof-/pull/1), the winner of the run of 22 December.
+
+```bash
+node engine/gate.mjs --id e9-full            # where the runs are
+bash ops/publish_gate.sh ~/state/gates       # where git and gh are logged in
+```
 
 ## The rules
 

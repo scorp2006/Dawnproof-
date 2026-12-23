@@ -284,6 +284,7 @@ def test_only_a_cpu_run_changes_the_sandbox(tmp_path):
     plain, cpu = (list(map(str, sandbox(tmp_path, tmp_path, 1, flag))) for flag in (False, True))
     assert "/dev/dxg" in plain and "CUDA_VISIBLE_DEVICES" not in plain
     assert "/dev/dxg" not in cpu and cpu[cpu.index("CUDA_VISIBLE_DEVICES") + 1] == ""
+    assert cpu[cpu.index("OMP_NUM_THREADS") + 1] == "1"
 
 
 def test_compare(tmp_path):
