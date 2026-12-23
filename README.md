@@ -4,6 +4,16 @@
 
 Dawnproof is a data team that works while you sleep. It studies a sales dataset, has ideas for forecasting models, writes the code, trains the models and has them judged. In the morning you get a report where every number comes from a saved result, and every failure is listed next to the wins.
 
+The morning report starts with the answer:
+
+![The top of the report: best model, hidden week, how many experiments won and lost, and which patterns in the shops held](docs/img/morning-report.png)
+
+The live page while a run is going:
+
+![The live page: best scores so far, time running, the experiment being trained and the latest steps](docs/img/live.png)
+
+Both pictures are from 23 December, while the second long run was going.
+
 ## Why
 
 An AI that builds models and also marks its own work can fool itself, and you. It can peek at the answers, change the metric, or keep trying until luck looks like skill. Dawnproof splits the two jobs: the agents never see the hidden days, and they cannot change the rules or the scores.

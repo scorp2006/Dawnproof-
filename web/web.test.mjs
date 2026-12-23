@@ -146,3 +146,11 @@ test("wrong host, POST and other paths are refused", async () => {
     assert.equal((await ask(path)).code, 404, path);
   }
 });
+
+test("the running time counts from the start of this run, not of an earlier one", async () => {
+  const end = ago(-3600), begin = ago(600);
+  const loop = (time, stop) => JSON.stringify({ time, experiment: null, step: "loop", event: "started", detail: { end: stop } });
+  put(`${STATE}/loop.json`, { end });
+  put(`${STATE}/events.jsonl`, `${[loop(ago(90_000), ago(80_000)), loop(begin, end), loop(ago(60), end)].join("\n")}\n`);
+  assert.equal((await state()).start, Date.parse(begin));
+});

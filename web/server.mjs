@@ -168,7 +168,9 @@ function state() {
     if (e.event === "started") seen.add(key);
     return { time: time(e.time), planted: planted(e) || plantedIds.has(e.experiment), ...words(e, again) };
   }).slice(-40).reverse();
-  const start = time(rows(slice(`${STATE}/events.jsonl`, false))[0]?.time) ?? events.at(-1)?.time ?? null;
+  // This run began at the first loop start with its end time. Earlier runs are in the same log. Without one, the first event counts.
+  const began = end && (read(`${STATE}/events.jsonl`) ?? "").split("\n").find((l) => l.includes('"step":"loop"') && l.includes(`"end":"${json(`${STATE}/loop.json`).end}"`));
+  const start = time((began ? object(began) : rows(slice(`${STATE}/events.jsonl`, false))[0])?.time) ?? events.at(-1)?.time ?? null;
 
   const waits = unfinished.map((x) => x.retry_at).filter(Boolean);
   const busy = unfinished.some((x) => x.steps.some((s) => s.status === "running"));
