@@ -6,7 +6,7 @@ The files are copies of what the engine wrote while it ran. No line was edited. 
 
 Started 22 Dec 20:14, planned for 6 hours. Nobody touched the engine while it ran.
 
-- It worked for about 5 hours, until 01:12. Then the laptop lost its charger and went to sleep. It was awake again for a moment at 03:12 and properly at 09:23. `heartbeat.log` (one line every 10 seconds) shows the gap.
+- It worked for about 5 hours, until 01:12. Then the laptop, running on battery, had its lid closed and went to sleep. It was awake again for a moment at 03:12 and properly at 09:23. `heartbeat.log` (one line every 10 seconds) shows the gap.
 - After waking, it finished the experiment it was training, took its one look at the hidden week and ended at 09:29. One coding job was cut off by the sleep and was left for the next run.
 - So this is **not** a 6-hour unattended run. It is a 5-hour run, a long sleep and 6 more minutes of work.
 
