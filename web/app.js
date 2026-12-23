@@ -102,6 +102,8 @@ async function refresh() {
     const s = await response.json();
     alive(s);
     part("best", s.scopes.map((x) => x.sentence), (list) => list.toReversed().map((text) => el("p", text)));
+    part("downloads", s.downloads, (names) => (names.length
+      ? ["Downloads:", ...names.flatMap((name) => [" ", el("a", name, { href: `/downloads/${name}` })])] : []));
     part("now", s.experiments, now);
     part("hidden", s.hidden, (h) => [`Looks used: ${h.used} of ${h.allowed} allowed.`]);
     part("scores", { scopes: s.scopes, scored: s.scored }, scores);

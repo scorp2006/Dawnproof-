@@ -1,21 +1,16 @@
-"""Builds report.md and report.html from saved files only. Both come from the same list of blocks."""
-import html
+"""The details: everything that is saved, in blocks. Also how the saved files are read."""
 import json
-import os
 import re
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from runner.split import split
 
 ROOT = Path(__file__).resolve().parents[1]
 FAMILIES = ["lightgbm", "deep", "combination", "statistical"]
 GROUPS = ["zero", "low", "middle", "high"]
-CSS = """:root{color-scheme:light dark}
-body{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:auto;padding:1rem;overflow-wrap:break-word}
-div{overflow-x:auto}table{border-collapse:collapse}td,th{border:1px solid #8886;padding:.3rem .5rem;text-align:left;
-overflow-wrap:normal}pre{white-space:pre-wrap;border:1px solid #8886;padding:.5rem}"""
 
 
 def read_json(path):
@@ -44,14 +39,6 @@ def planted(row):
     return bool(row.get("planted") or isinstance(detail, dict) and detail.get("planted"))
 
 
-def show(value):
-    if value is None:
-        return "—"
-    if isinstance(value, bool):
-        return "yes" if value else "no"
-    return f"{value:.4f}" if isinstance(value, float) else str(value)
-
-
 def local(value):
     return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z (UTC%z)")
 
@@ -77,50 +64,6 @@ def final_verdicts(shared, skip):
             and v.get("kind") == "final" and v.get("status") == "scored" and v.get("experiment") not in skip]
 
 
-def summary_blocks(rules, shared, state, events, lessons, skip):
-    yield "h2", "In short"
-    series = f"all {rules['scopes']['full']:,} series"
-    best = read_json(shared / "verdicts" / "best_full.json")
-    base = baseline(rules, shared, lessons, "full")
-    if not best or best.get("experiment") in skip:
-        model = "No full-scope result is saved yet."
-    elif best["experiment"] in rules["baselines"]:
-        model = (f"No model has beaten the simple forecast on {series} yet. "
-                 f"Its error score is {show(best['wape_clean'])} (lower is better).")
-    elif not base:
-        model = (f"Best full model {best['experiment']}: error score {show(best['wape_clean'])} on {series}. "
-                 "No simple forecast score is saved to compare with.")
-    else:
-        model = (f"Best full model {best['experiment']}: about "
-                 f"{100 * (1 - best['wape_clean'] / base['wape_clean']):.0f}% less error than the simple forecast "
-                 f"({show(best['wape_clean'])} against {show(base['wape_clean'])} on {series}).")
-    lines = [model]
-    finals = final_verdicts(shared, skip)
-    for v in finals:
-        before = v.get("best_before") or {}
-        against = (f" against {show(before.get('wape_clean'))} for the simple forecast"
-                   if before.get("experiment") in rules["baselines"] else "")
-        lines.append(f"Hidden week, which chose no model: {v['experiment']} had an error score of "
-                     f"{show(v['mean']['wape_clean'])}{against}.")
-    if not finals:
-        lines.append("No hidden-week score is saved." if read_jsonl(shared / "verdicts" / "ledger.jsonl")
-                     else "The hidden week is not used yet.")
-    outcomes = {x.get("id"): x.get("outcome") for x in lessons}
-    tried = set(outcomes) | {e["experiment"] for e in events if e.get("experiment")}
-    counts = Counter(outcomes.values())
-    won, lost, failed = counts["promoted"], counts["not better"], counts["failed"] + counts["rejected"]
-    lines.append(f"Experiments tried: {len(tried)}. Won: {won}. Did not win: {lost}. Failed: {failed}. "
-                 f"No result yet: {len(tried) - won - lost - failed}.")
-    cards = read_json(state / "findings.json")
-    held = [c for c in cards or [] if c.get("verdict") == "held"]
-    held.sort(key=lambda c: max((abs(v or 0) for k, v in c["holdout"].items() if k.startswith("effect_")), default=0),
-              reverse=True)
-    lines += [f"Finding that held: {c['question']} {c['idea']}" for c in held[:3]]
-    if not held:
-        lines.append("No finding held on the later data." if cards else "No findings are saved yet.")
-    yield "ul", lines
-
-
 def period(events):
     """Splits off the last run period, which began with the last loop start that set a new end time."""
     begin, end = 0, None
@@ -130,6 +73,12 @@ def period(events):
             if new != end:
                 begin, end = i, new
     return events[:begin], events[begin:]
+
+
+def restarts(events):
+    """Steps started again, and crashed job attempts that were tried again (those log no new start)."""
+    started = Counter((e.get("experiment"), e.get("step")) for e in events if e.get("event") == "started")
+    return sum(n - 1 for n in started.values()) + sum(e.get("event") == "crashed" for e in events)
 
 
 def run_blocks(events, lessons):
@@ -159,13 +108,12 @@ def run_blocks(events, lessons):
         yield "p", "No experiment outcome is saved yet."
     if events:
         names = Counter(e.get("event") for e in events)
-        started = Counter((e.get("experiment"), e.get("step")) for e in events if e.get("event") == "started")
         waiting = [e for e in events if e.get("event") == "claude unavailable"]
         planned = sum(max(0.0, (datetime.fromisoformat(e["detail"]["retry_at"])
                                 - datetime.fromisoformat(e["time"])).total_seconds())
                       for e in waiting if (e.get("detail") or {}).get("retry_at"))
         yield "ul", [f"Job crashes: {names['crashed'] + names['failed']}",
-                     f"Restarts (steps started again): {sum(n - 1 for n in started.values())}",
+                     f"Restarts (steps started again): {restarts(events)}",
                      f"Waits for Claude: {len(waiting)}, planned waiting hours: {planned / 3600:.2f}"]
     old = {e.get("experiment") for e in before} - {None} - saved - seen
     listed = [f"{x.get('id')}: {x.get('outcome')}" for x in earlier]
@@ -288,12 +236,17 @@ def finding_blocks(state, lessons):
 
 def quality_blocks(state, skip):
     yield "h2", "SonarQube"
-    paths = [p for p in sorted(state.glob("experiments/*/code_quality.json")) if p.parent.name not in skip]
-    if not paths:
+    found = Counter((read_json(p) or {}).get("status") for p in state.glob("experiments/*/code_quality.json")
+                    if p.parent.name not in skip)
+    if not found:
         yield "p", "No code_quality.json is saved yet."
-    for path in paths:
-        yield "h3", path.parent.name
-        yield "pre", path.read_text(errors="replace")
+        return
+    missed, early = found["not run"], found["skipped"] + found[None]
+    checked = sum(found.values()) - missed - early
+    text = (f"SonarQube did not check the code of these {missed} experiments. They passed the leak check only."
+            if not checked else f"SonarQube checked the code of {checked} experiments and did not check that of "
+                                f"{missed}, which passed the leak check only.")
+    yield "p", text + (f" {early} more did not get as far as this step." if early else "")
 
 
 def limit_blocks(rules):
@@ -321,7 +274,8 @@ def write_splits(state):
     return failed
 
 
-def blocks(shared, state, unsplit):
+def load(shared, state):
+    """Everything both pages read, with the planted test lines set apart."""
     rules = json.loads((ROOT / "rules.json").read_text())
     events = read_jsonl(state / "events.jsonl")
     lessons = read_jsonl(state / "lessons.jsonl")
@@ -329,8 +283,14 @@ def blocks(shared, state, unsplit):
     tests = [("events.jsonl", e) for e in events if planted(e) and e not in leaks]
     tests += [("lessons.jsonl", x) for x in lessons if planted(x)]
     skip = {x.get("id") for x in lessons if planted(x)}
-    events = [e for e in events if not planted(e) and e.get("experiment") not in skip]
-    lessons = [x for x in lessons if not planted(x) and x.get("id") not in skip]
+    return SimpleNamespace(
+        shared=shared, state=state, rules=rules, leaks=leaks, tests=tests, skip=skip,
+        events=[e for e in events if not planted(e) and e.get("experiment") not in skip],
+        lessons=[x for x in lessons if not planted(x) and x.get("id") not in skip])
+
+
+def details(data, unsplit):
+    rules, shared, state, lessons, skip = data.rules, data.shared, data.state, data.lessons, data.skip
 
     def family(name):  # the same for an experiment and its full copy
         original = str(name).removesuffix("-full")
@@ -342,72 +302,18 @@ def blocks(shared, state, unsplit):
                 return found
         return "unknown"
 
-    yield "h1", "Dawnproof report"
-    yield from summary_blocks(rules, shared, state, events, lessons, skip)
-    yield from run_blocks(events, lessons)
+    yield "h1", "Dawnproof details"
+    yield "link", "Back to the morning report", "report"
+    yield from run_blocks(data.events, lessons)
     yield from rule_blocks(rules)
-    yield from leak_blocks(leaks)
+    yield from leak_blocks(data.leaks)
     yield from model_blocks(rules, state, shared, lessons, family, [x for x in unsplit if x not in skip])
     yield from hidden_blocks(rules, shared, skip)
     yield from lesson_blocks(state, lessons, family)
     yield from finding_blocks(state, lessons)
     yield from quality_blocks(state, skip)
-    if tests:
+    if data.tests:
         yield "h2", "Planted tests"
         yield "p", "These lines were planted on purpose and are left out of all counts and tables."
-        yield "ul", [f"Planted test in {source}: {json.dumps(row)}" for source, row in tests]
+        yield "ul", [f"Planted test in {source}: {json.dumps(row)}" for source, row in data.tests]
     yield from limit_blocks(rules)
-
-
-def markdown(parts):
-    def text(value):  # one line, no HTML, no links or images
-        return re.sub(r"([\\`*_\[\]|#~])", r"\\\1", html.escape(" ".join(show(value).split()), quote=False))
-
-    def row(cells):
-        return "| " + " | ".join(map(text, cells)) + " |"
-
-    out = []
-    for kind, *content in parts:
-        if kind[0] == "h":
-            out.append(f"{'#' * int(kind[1])} {text(content[0])}")
-        elif kind == "p":
-            out.append(text(content[0]))
-        elif kind == "ul":
-            out.append("\n".join(f"- {text(item)}" for item in content[0]))
-        elif kind == "pre":
-            out.append("\n".join(f"    {line}" for line in content[0].splitlines()))
-        else:
-            header, rows = content
-            out.append("\n".join([row(header), "|" + " --- |" * len(header), *map(row, rows)]))
-    return "\n\n".join(out) + "\n"
-
-
-def web(parts):
-    def text(value):
-        return html.escape(show(value))
-
-    def row(cells, tag):
-        return "<tr>" + "".join(f"<{tag}>{text(c)}</{tag}>" for c in cells) + "</tr>"
-
-    out = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
-           '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">',
-           '<meta name="viewport" content="width=device-width,initial-scale=1">',
-           f"<title>Dawnproof report</title><style>{CSS}</style></head><body>"]
-    for kind, *content in parts:
-        if kind == "ul":
-            out.append("<ul>" + "".join(f"<li>{text(i)}</li>" for i in content[0]) + "</ul>")
-        elif kind == "table":
-            header, rows = content
-            out.append(f"<div><table>{row(header, 'th')}{''.join(row(r, 'td') for r in rows)}</table></div>")
-        else:
-            out.append(f"<{kind}>{text(content[0])}</{kind}>")
-    return "\n".join([*out, "</body></html>\n"])
-
-
-def build(shared, state):
-    parts = list(blocks(shared, state, write_splits(state)))
-    out = state / "report"
-    out.mkdir(parents=True, exist_ok=True)
-    for name, render in (("report.md", markdown), ("report.html", web)):
-        (out / f"{name}.tmp").write_text(render(parts))
-        os.replace(out / f"{name}.tmp", out / name)
