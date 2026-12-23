@@ -6,7 +6,9 @@ Dawnproof is a data team that works while you sleep. It studies a sales dataset,
 
 The morning report starts with the answer:
 
-![The top of the report: best model, hidden week, how many experiments won and lost, and which patterns in the shops held](docs/img/morning-report.png)
+![The top of the report: the best model and how close it was, what happened, and a chart of every score in the run](docs/img/morning-report.png)
+
+Below that: what went wrong, what needs your attention and what to try next. A second page has every detail. You can download the winning code with a training checkpoint, its forecasts, and a notebook that works out the score again so you can check it yourself.
 
 The live page while a run is going:
 
@@ -63,7 +65,9 @@ How we checked the system itself:
 - **[Omega](https://github.com/future-agi/omega)** runs every experiment as a durable workflow (`engine/run.mjs`). It saves each finished step in SQLite and continues from there after a crash. An interrupted step starts again, so each step first looks for its own saved files and for a job that is still running.
 - **[Tirion](https://www.tirioncode.com)** writes the code. It wrote most of this project, and during a run it writes every experiment and shrinks winning ones to fit the full data. It works in one folder. If it asks for a permission, the try ends, because nobody is there to say yes.
 - **SonarQube Cloud** checks this project's own code on `main`. It does **not** check the experiments written during a run: they pass our leak check only, and the log says "not run" for their code quality.
-- **Claude** has the ideas and is the model behind Tirion.
+- **Claude** has the ideas during a run and is the model behind Tirion.
+
+**AI tools used besides Tirion:** Claude and Claude Code. Claude Code (Anthropic's coding agent) helped plan the project and wrote the instructions for Tirion. It reviewed Tirion's code, made small fixes, wrote a few scripts and tests, set up the services, ran the tests and wrote most of this text.
 
 ## The rules
 
@@ -104,6 +108,11 @@ Tests:
 
     python -m pytest judge runner report ops
     node --test engine/engine.test.mjs engine/loop.test.mjs web/web.test.mjs
+
+## Not built yet
+
+- **Starting a project with your own data.** Today the dataset, the test weeks and the rules are set up by hand for one public dataset. There is no screen to upload a file, name its columns and set the forecast length.
+- **A data check screen.** Nothing checks a new file for missing days, double rows or columns that would give the answer away.
 
 ## Limits
 
