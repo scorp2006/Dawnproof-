@@ -2,8 +2,8 @@ import argparse
 import os
 from pathlib import Path
 
-from .build import build
 from .findings import findings
+from .handover import build
 
 parser = argparse.ArgumentParser(prog="report")
 parser.add_argument("command", choices=["findings", "build"])

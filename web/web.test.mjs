@@ -139,6 +139,35 @@ test("best results as sentences, short causes, one family for a full copy, event
   assert.ok(page.lastIndexOf("<section") === page.indexOf('<section aria-labelledby="h-events"')); // one column on a phone
 });
 
+test("the saved pages and the listed downloads are served, nothing else", async () => {
+  for (const path of ["/downloads/model.zip", "/report/details", "/report/scores.svg"]) assert.equal((await ask(path)).code, 404, path);
+  assert.deepEqual((await state()).downloads, []);
+  for (const name of ["report.html", "details.html", "report.md", "details.md", "scores.svg"]) put(`${STATE}/report/${name}`, `saved ${name}`);
+  put(`${STATE}/report/downloads/model.zip`, "zipped");
+  put(`${STATE}/report/downloads/other.txt`, "not listed");
+  const start = await ask("/report");
+  assert.deepEqual([start.code, start.headers.location], [302, "/report/report.html"]);
+  // The links on the saved pages are relative file names.
+  for (const [page, link, body] of [["/report/report.html", "details.html", "saved details.html"], ["/report/details", "report.html", "saved report.html"],
+    ["/report/report.md", "scores.svg", "saved scores.svg"], ["/report/details.md", "report.md", "saved report.md"], ["/report/report.html", "downloads/model.zip", "zipped"]]) {
+    const r = await ask(new URL(link, `http://x${page}`).pathname);
+    assert.deepEqual([r.code, r.body], [200, body], link);
+    assert.match(r.headers["content-security-policy"], /^default-src 'none'/);
+  }
+  const file = await ask("/downloads/model.zip");
+  assert.deepEqual([file.headers["content-type"], file.headers["content-length"], file.headers["content-disposition"]],
+    ["application/zip", "6", 'attachment; filename="model.zip"']);
+  const head = await ask("/downloads/model.zip", { method: "HEAD" });
+  assert.deepEqual([head.headers["content-length"], head.body], ["6", ""]);
+  assert.equal((await ask("/downloads/notebook.ipynb")).body, "notebook.ipynb has not been made.");
+  assert.equal((await ask("/downloads/model.zip", { host: "evil.example" })).code, 403);
+  assert.equal((await ask("/downloads/model.zip", { method: "POST" })).code, 405);
+  for (const path of ["/downloads/other.txt", "/downloads/../report.html", "/downloads/%2e%2e%2freport.html", "/report/downloads/other.txt"]) {
+    assert.equal((await ask(path)).code, 404, path);
+  }
+  assert.deepEqual((await state()).downloads, ["model.zip"]);
+});
+
 test("wrong host, POST and other paths are refused", async () => {
   for (const host of ["evil.example", `evil.example:${port}`, "127.0.0.1", "localhost:1"]) assert.equal((await ask("/api/state", { host })).code, 403);
   assert.equal((await ask("/api/state", { method: "POST" })).code, 405);

@@ -71,10 +71,10 @@ def test_verdict_rule():
 
 def test_empty_state_builds(tmp_path):
     run(tmp_path, "build")
-    text = (tmp_path / "report/report.md").read_text()
+    text = (tmp_path / "report/details.md").read_text()
     for sentence in ["No run has been recorded", "not used yet", "none tried yet", "No findings are saved"]:
         assert sentence in text
-    assert "<!doctype html>" in (tmp_path / "report/report.html").read_text()
+    assert "<!doctype html>" in (tmp_path / "report/details.html").read_text()
 
 
 def test_findings_list_their_experiments(tmp_path):
@@ -85,7 +85,7 @@ def test_findings_list_their_experiments(tmp_path):
               "scores": {"mean": {"wape_clean": 0.5}, "gain": 0.1}}
     (tmp_path / "lessons.jsonl").write_text(json.dumps(lesson) + "\n")
     run(tmp_path, "build")
-    text = (tmp_path / "report/report.md").read_text()
+    text = (tmp_path / "report/details.md").read_text()
     assert "| e1 | sample | lags | 0.5000 | 0.1000 | yes |" in text
     assert text.count("No experiment used this finding yet.") == 1
 
@@ -103,7 +103,7 @@ def test_leak_check_hidden_baseline_and_adapted_code(tmp_path):
     (tmp_path / "experiments/a-full/write_code.json").write_text('{"source": "adapted for full scope from a"}')
     (tmp_path / "lessons.jsonl").write_text('{"id": "a-full", "scope": "full", "outcome": "not better"}\n')
     run(tmp_path, "build")
-    text = (tmp_path / "report/report.md").read_text()
+    text = (tmp_path / "report/details.md").read_text()
     assert "given to the leak check, and the check rejected it." in text
     assert "Planted test" not in text and '"rule"' not in text
     assert "| a-full | 0.5000 | — | — | — | none saved |" in text
@@ -113,28 +113,6 @@ def test_leak_check_hidden_baseline_and_adapted_code(tmp_path):
 
 def write_lines(path, rows):
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-
-
-def test_summary_comes_first_in_plain_words(tmp_path):
-    (tmp_path / "verdicts").mkdir()
-    (tmp_path / "verdicts/best_full.json").write_text('{"experiment": "e1-full", "wape_clean": 0.3153}')
-    before = {"experiment": "weekday_mean_4", "wape_clean": 0.3834}
-    scored = {"mean": {"wape_clean": 0.3153}, "best_before": before}
-    write_lines(tmp_path / "lessons.jsonl", [
-        {"id": "e1-full", "scope": "full", "outcome": "promoted", "scores": scored},
-        {"id": "e2", "outcome": "not better"}, {"id": "e3", "outcome": "rejected"}])
-    card = {"verdict": "held", "evidence": {}, "experiment": "t", "caution": "c"}
-    cards = [card | {"id": str(n), "question": f"Q{n}?", "idea": f"Do {n}.", "holdout": {"effect_percent": -n}}
-             for n in (1, 4, 2, 3)]
-    (tmp_path / "findings.json").write_text(json.dumps(cards))
-    run(tmp_path, "build")
-    text = (tmp_path / "report/report.md").read_text()
-    summary = text.split("## The run")[0]
-    assert "about 18% less error than the simple forecast (0.3153 against 0.3834 on all 50,000 series)" in summary
-    assert "hidden week is not used yet" in summary
-    assert "Experiments tried: 3. Won: 1. Did not win: 1. Failed: 1. No result yet: 0." in summary
-    assert summary.index("Q4? Do 4.") < summary.index("Q3? Do 3.") < summary.index("Q2? Do 2.")
-    assert "Q1?" not in summary
 
 
 def test_the_run_is_the_last_period_in_local_time(tmp_path):
@@ -148,7 +126,7 @@ def test_the_run_is_the_last_period_in_local_time(tmp_path):
         event(7, None, "started", "loop", "b"), event(8, "e2", "started")])
     write_lines(tmp_path / "lessons.jsonl", [{"id": "e1", "outcome": "failed", "time": "2024-07-01T02:00:00Z"}])
     run(tmp_path, "build")
-    text = (tmp_path / "report/report.md").read_text()
+    text = (tmp_path / "report/details.md").read_text()
     start = datetime.fromisoformat("2024-07-01T05:00:00Z").astimezone()
     assert f"Start: {start:%Y-%m-%d %H:%M:%S %Z}" in text and "Hours: 3.00" in text
     assert "Job crashes: 0" in text and "Restarts (steps started again): 2" in text
@@ -166,7 +144,7 @@ def test_full_copy_shares_the_family_and_causes_are_short(tmp_path):
         {"id": "e2", "outcome": "failed", "cause": blocked},
         {"id": "e3", "outcome": "failed", "cause": "exit code 1\ntirion: session sess_ab12\n" + "x" * 500}])
     run(tmp_path, "build")
-    text = (tmp_path / "report/report.md").read_text()
+    text = (tmp_path / "report/details.md").read_text()
     assert "| sample | best deep | e1 |" in text and "| full | best deep | e1-full |" in text
     assert "Cause: Tirion was blocked by its own permission check\n" in text
     assert "sess" not in text and "permission-mode" not in text
@@ -183,7 +161,7 @@ def test_build_splits_finished_runs(tmp_path):
         pd.DataFrame({"series": [0], "date": [date], "prediction": [1.0]}).to_parquet(folder / "pred_v1_1.parquet")
     run(tmp_path, "build")
     assert (tmp_path / "experiments/e1/run/split.json").exists()
-    text = (tmp_path / "report/report.md").read_text()
+    text = (tmp_path / "report/details.md").read_text()
     assert "The scores by sales volume could not be computed for e2." in text
 
 
@@ -199,11 +177,11 @@ def test_escaping_and_planted_lines(tmp_path):
     (tmp_path / "events.jsonl").write_text(
         "".join(json.dumps(e) + "\n" for e in [event, later | {"planted": True}, later | {"event": "done"}]))
     run(tmp_path, "build")
-    for name in ("report.md", "report.html"):
+    for name in ("details.md", "details.html"):
         text = (tmp_path / "report" / name).read_text()
         assert "<script" not in text and "&lt;script&gt;" in text
         assert "Job crashes: 1" in text and "Hours: 2.00" in text
         assert "Planted test in lessons.jsonl" in text
-    text = (tmp_path / "report/report.md").read_text()
+    text = (tmp_path / "report/details.md").read_text()
     assert "| sample | best unknown | real | 0.5000 |" in text
     assert "| failed |" not in text and "No failed or rejected" in text

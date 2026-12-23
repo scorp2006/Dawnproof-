@@ -1,7 +1,8 @@
 // node web/server.mjs — a read-only live page for a run, built only from saved files.
-import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync } from "node:fs";
+import { closeSync, createReadStream, fstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
+import { pipeline } from "node:stream";
 
 const PORT = Number(process.env.DAWNPROOF_PORT ?? 4173);
 const STATE = process.env.DAWNPROOF_STATE ?? `${homedir()}/state`;
@@ -10,6 +11,8 @@ const rules = JSON.parse(readFileSync(new URL("../rules.json", import.meta.url),
 const STEPS = ["propose", "write_code", "check", "code_quality", "train", "judge", "record"];
 const CELLS = Object.keys(rules.validation_windows).flatMap((w) => rules.seeds.map((s) => `pred_${w}_${s}.parquet`));
 const STALE = 90_000, TAIL = 256 * 1024;
+const DOWNLOADS = { "predictions.csv.gz": "application/gzip", "model.zip": "application/zip", "notebook.ipynb": "application/x-ipynb+json" };
+const download = (name) => `${STATE}/report/downloads/${name}`;
 
 // Missing or half-written files read as nothing.
 const read = (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } };
@@ -188,6 +191,7 @@ function state() {
     experiments: unfinished, scopes,
     scored: scored.map(({ before, ...s }) => s).sort((a, b) => a.wape - b.wape),
     events,
+    downloads: Object.keys(DOWNLOADS).filter((name) => { try { return statSync(download(name)).isFile(); } catch { return false; } }),
     hidden: { used: rows(read(`${SHARED}/verdicts/ledger.jsonl`) ?? "").length, allowed: rules.hidden.max_looks },
   };
 }
@@ -199,19 +203,49 @@ const routes = {
   "/app.js": file("app.js", "text/javascript"),
   "/style.css": file("style.css", "text/css"),
   "/api/state": () => [200, "application/json", JSON.stringify(state())],
-  "/report": () => {
-    const report = read(`${STATE}/report/report.html`);
-    // The saved report carries its own style inline and runs no script.
-    return report === null ? [200, "text/plain", "No report has been saved yet."]
-      : [200, "text/html", report, "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"];
-  },
+  // A redirect, so that the relative links on the saved pages work.
+  "/report": () => (read(`${STATE}/report/report.html`) === null ? [200, "text/plain", "No report has been saved yet."]
+    : [302, "text/plain", "See /report/report.html", OWN, { Location: "/report/report.html" }]),
 };
 
+// The saved pages carry their own style inline and run no script.
+const SAVED = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'";
+const saved = (name, type) => () => {
+  const text = read(`${STATE}/report/${name}`);
+  return text === null ? [404, "text/plain", "This file has not been saved yet."] : [200, type, text, SAVED];
+};
+for (const [name, type] of [["report.html", "text/html"], ["details.html", "text/html"], ["report.md", "text/markdown"], ["details.md", "text/markdown"], ["scores.svg", "image/svg+xml"]]) {
+  routes[`/report/${name}`] = saved(name, type);
+}
+routes["/report/details"] = routes["/report/details.html"];
+
+// Only the names in the list are ever opened; nothing from the request becomes part of a path.
+function attach(name, request, response) {
+  let fd, info;
+  try {
+    fd = openSync(download(name), "r");
+    info = fstatSync(fd);
+  } catch { /* there is no such file */ }
+  if (!info?.isFile()) {
+    if (fd !== undefined) closeSync(fd);
+    return false;
+  }
+  response.writeHead(200, {
+    "Content-Type": DOWNLOADS[name], "Content-Length": info.size, "Content-Disposition": `attachment; filename="${name}"`,
+    "Content-Security-Policy": OWN, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+  });
+  if (request.method === "HEAD") {
+    closeSync(fd);
+    response.end();
+  } else pipeline(createReadStream(null, { fd }), response, () => {}); // a reader who leaves is no error; the file is closed
+  return true;
+}
+
 createServer((request, response) => {
-  const send = (code, type, body, policy = OWN) => {
+  const send = (code, type, body, policy = OWN, headers = {}) => {
     response.writeHead(code, {
       "Content-Type": `${type}; charset=utf-8`, "Content-Security-Policy": policy,
-      "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", ...headers,
     });
     response.end(body);
   };
@@ -219,6 +253,8 @@ createServer((request, response) => {
     if (![`127.0.0.1:${PORT}`, `localhost:${PORT}`].includes(request.headers.host)) return send(403, "text/plain", "Wrong host.");
     if (request.method !== "GET" && request.method !== "HEAD") return send(405, "text/plain", "Only GET and HEAD.");
     const path = request.url.split("?")[0];
+    const name = Object.keys(DOWNLOADS).find((n) => path === `/downloads/${n}` || path === `/report/downloads/${n}`);
+    if (name) return attach(name, request, response) || send(404, "text/plain", `${name} has not been made.`);
     if (!Object.hasOwn(routes, path)) return send(404, "text/plain", "Not found.");
     send(...routes[path]());
   } catch (error) {
