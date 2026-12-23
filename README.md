@@ -29,9 +29,11 @@ From the run of 22 December, on all 50,000 series ([log](runs/README.md)). Lower
 | | Error (`wape_clean`) |
 | --- | --- |
 | Best simple baseline (average of the last four same weekdays) | 0.3834 |
-| Best model, a small neural network that expects discounts | **0.3052** |
+| Best model, a small neural network that estimates coming discounts | **0.3052** |
 
 That is about 20% less error, averaged over three test weeks and two seeds. On the hidden week, which it had never seen, the same model scored 0.2879. The baseline was not scored on that week, so this number shows that the model did not collapse, not how much it gained.
+
+**About the discounts.** The model is never given the real discounts of the days it forecasts. It guesses them from past discounts only, then adjusts its forecast to that guess. The leak check rejects code that reads the real ones.
 
 What did not go well:
 
@@ -43,8 +45,15 @@ How we checked the system itself:
 
 - **Rules first.** `rules.json` was committed at 18:35 UTC on 22 December (`7b1b341`), before any model was scored.
 - **A cheat on purpose.** Before every run, the checker must catch an experiment that reads the answers. If it does not, the run refuses to start.
-- **Killed at six points.** In one experiment we killed the engine while it was having an idea, writing code, checking, training (twice) and judging. It finished with every step done once and one verdict.
+- **Killed at six points.** In one experiment, on an earlier version, we killed the engine while it was having an idea, writing code, checking, training (twice) and judging. It finished with every step done once and one verdict. The current version was killed once more, during training, in a separate folder with a stand-in for the judge: the three finished training runs were kept and only the other three were trained.
 - **Claude offline.** We cut the connection to Claude in a test, for about 17 minutes. The engine waited, then carried on by itself. A real usage limit has not been tested.
+
+## What each tool does
+
+- **[Omega](https://github.com/future-agi/omega)** runs every experiment as a durable workflow (`engine/run.mjs`). It saves each finished step in SQLite and continues from there after a crash. An interrupted step starts again, so each step first looks for its own saved files and for a job that is still running.
+- **[Tirion](https://www.tirioncode.com)** writes the code. It wrote most of this project, and during a run it writes every experiment and shrinks winning ones to fit the full data. It works in one folder. If it asks for a permission, the try ends, because nobody is there to say yes.
+- **SonarQube Cloud** checks this project's own code on `main`. It does **not** check the experiments written during a run: they pass our leak check only, and the log says "not run" for their code quality.
+- **Claude** has the ideas and is the model behind Tirion.
 
 ## The rules
 
@@ -65,7 +74,7 @@ The metric, the test weeks and the promotion rule are in [rules.json](rules.json
 | `report/` | Business findings and the morning report |
 | `web/` | Live page, on this computer only |
 | `runs/` | Logs of real runs, unedited |
-| `ops/` | Services that keep the loop and the live page running |
+| `ops/` | Services that keep the loop and the live page running, and the log export |
 
 How they talk to each other: [docs/CONTRACT.md](docs/CONTRACT.md).
 
@@ -83,7 +92,7 @@ You need Linux or WSL2, Python 3.12 with `uv`, Node 24, `bubblewrap`, Claude Cod
 
 Tests:
 
-    python -m pytest judge runner report
+    python -m pytest judge runner report ops
     node --test engine/engine.test.mjs engine/loop.test.mjs web/web.test.mjs
 
 ## Limits
@@ -93,6 +102,8 @@ Tests:
 - Sales are normalised units, not items or money, so we claim no savings.
 - Findings are patterns in past data, not proof of cause.
 - Only sales forecasting is tested.
+- Many ideas are tried on the same three test weeks, so small wins can be luck. That is why a gain must beat the noise and why one week stays hidden.
+- A real Claude usage limit during a run has not been tested, only a stand-in and a cut connection.
 
 ## Data and licence
 
