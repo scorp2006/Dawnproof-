@@ -79,7 +79,7 @@ def fit_predict(history, future, seed, workdir):
 
     # ---- discount features that do not depend on the cutoff ----
     def group_mean(key, window):
-        _, g = torch.unique(key, return_inverse=True)
+        _, g = torch.unique(key, return_inverse=True, dim=0)
         n = int(g.max()) + 1
         num, den = _sums(g, x * obs, n), _sums(g, obs, n)
         return _div(_roll(num, window), _roll(den, window), torch.zeros_like(num))[g]
