@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
@@ -55,18 +56,21 @@ def window_frames(history, series, calendar, window):
     return history, future[RULES["future_columns"]]
 
 
-def sandbox(experiment, cell, seed):
+def sandbox(experiment, cell, seed, cpu=False):
     venv, base = Path(sys.prefix).resolve(), Path(sys.base_prefix)
     interpreter = [] if base.resolve().is_relative_to("/usr") else [
         arg for target in {base, base.resolve()} for arg in ("--ro-bind", base.resolve(), target)]
     # /tmp here is a new, private tmpfs that only this one process can see, not the shared folder of the machine.
     environment = {"HOME": "/tmp", "PATH": "/usr/bin", "LD_LIBRARY_PATH": "/usr/lib/wsl/lib",  # NOSONAR
                    "CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1"}
+    if cpu:
+        environment["CUDA_VISIBLE_DEVICES"] = ""
+    gpu = [] if cpu else ["--dev-bind-try", "/dev/dxg", "/dev/dxg"]
     return ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
             *(arg for k, v in environment.items() for arg in ("--setenv", k, v)),
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",  # NOSONAR
             *(arg for p in ("/usr", "/lib", "/lib64", "/bin", "/etc/ld.so.cache") for arg in ("--ro-bind", p, p)),
-            "--dev-bind-try", "/dev/dxg", "/dev/dxg", "--ro-bind-try", "/usr/lib/wsl", "/usr/lib/wsl",
+            *gpu, "--ro-bind-try", "/usr/lib/wsl", "/usr/lib/wsl",
             *interpreter, "--ro-bind", venv, venv,
             "--ro-bind", Path(__file__).with_name("child.py"), "/child.py",
             "--ro-bind", experiment, "/experiment", "--ro-bind", cell / "input", "/input",
@@ -104,7 +108,7 @@ def read_output(output, future):
     return future[keys].assign(prediction=prediction), peaks
 
 
-def run_cell(experiment, cell, frames, seed, timeout):
+def run_cell(experiment, cell, frames, seed, timeout, cpu):
     """Returns (predictions, stats, None) or (None, None, reason)."""
     for name in ("input", "output"):
         shutil.rmtree(cell / name, ignore_errors=True)
@@ -115,7 +119,7 @@ def run_cell(experiment, cell, frames, seed, timeout):
     began = time.monotonic()
     with open(cell / "stdout.log", "wb") as out, open(cell / "stderr.log", "wb") as err:
         try:
-            code = subprocess.run(sandbox(experiment, cell, seed), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+            code = subprocess.run(sandbox(experiment, cell, seed, cpu), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                   timeout=timeout).returncode
         except subprocess.TimeoutExpired:
             return None, None, f"timed out after {timeout:g} seconds"
@@ -166,7 +170,7 @@ class Heartbeat:
         self.path.unlink(missing_ok=True)
 
 
-def run(experiment, out, windows, seeds, timeout):
+def run(experiment, out, windows, seeds, timeout, cpu=False):
     source = source_hashes(experiment)
     if problems := check(experiment):
         print(*(f"{p['rule']} (line {p['line']}): {p['detail']}" for p in problems), sep="\n", file=sys.stderr)
@@ -174,13 +178,14 @@ def run(experiment, out, windows, seeds, timeout):
     state = Path(os.environ.get("DAWNPROOF_STATE", Path.home() / "state"))
     state.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
-    with open(state / "gpu.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with nullcontext() if cpu else open(state / "gpu.lock", "w") as lock:
+        if lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
         with Heartbeat(out / "heartbeat.json") as heartbeat:
-            return run_cells(experiment, out, windows, seeds, timeout, source, heartbeat)
+            return run_cells(experiment, out, windows, seeds, timeout, source, heartbeat, cpu)
 
 
-def run_cells(experiment, out, windows, seeds, timeout, source, heartbeat):
+def run_cells(experiment, out, windows, seeds, timeout, source, heartbeat, cpu):
     for name in ("run.json", "error.json"):
         (out / name).unlink(missing_ok=True)
     stamp = out / "cells" / "source.json"
@@ -202,7 +207,7 @@ def run_cells(experiment, out, windows, seeds, timeout, source, heartbeat):
             cell, target = out / "cells" / name, out / f"pred_{name}.parquet"
             if not target.exists():
                 heartbeat.cell(name)
-                predictions, result, reason = run_cell(experiment, cell, frames, seed, timeout)
+                predictions, result, reason = run_cell(experiment, cell, frames, seed, timeout, cpu)
                 if source_hashes(experiment) != source:
                     reason = "experiment.py, card.json or rules.json changed during the run"
                 if reason:

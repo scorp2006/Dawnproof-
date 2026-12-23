@@ -1,6 +1,7 @@
 // Tests only. Stand-ins: `node fake.mjs claude|tirion|python|judge ...`. FAKE_<NAME> lists what each call does, the last one repeats.
 // Loaded into run.mjs with --import, it makes the run named by FAKE_BROKEN=<id>:<stage> exit with an error at once.
-// Loaded into the engine with --import, it kills the engine with SIGKILL at every write and launch of step KILL_STEP.
+// Loaded into the engine with --import, it kills the engine with SIGKILL at every write and launch of step KILL_STEP,
+// or at the points named in KILL_AT (comma separated).
 import { spawn } from "node:child_process";
 import cp from "node:child_process";
 import fs from "node:fs";
@@ -44,16 +45,26 @@ const fakes = {
     const result = (o) => fs.writeFileSync(arg("--result-file"), JSON.stringify({ session_id: "sess_fake", ...o }));
     console.log(JSON.stringify({ type: "stream_header", data: { session_id: "sess_fake" } }));
     if (act === "blocked") { console.log('{"type":"approval_denied","data":{"tool_name":"shell","reason":"sets a variable"}}'); result({ exit_classification: "permission_fail" }); process.exitCode = 1; return; }
+    if (arg("--prompt").startsWith("Fix SonarQube")) { // the gate: "ok" changes the code, "differ" its forecasts too
+      fs.appendFileSync(`${arg("-C")}/experiment.py`, `# ${act === "differ" ? "differ" : "fixed"} ${calls("tirion").length}\n`);
+      result({ exit_classification: "success" });
+      return;
+    }
     if (act !== "ok" && act !== "same") { result({ exit_classification: "failure", error: "refused" }); process.exitCode = 1; return; }
     fs.writeFileSync(`${arg("-C")}/card.json`, arg("--prompt").match(/^\{"id".*\}$/m)[0]);
     const tag = act === "same" ? "same" : JSON.parse(fs.readFileSync(`${arg("-C")}/card.json`)).id;
     fs.writeFileSync(`${arg("-C")}/experiment.py`, `def fit_predict(history, future, seed, workdir): ...  # ${tag}\n`);
     result({ exit_classification: "success" });
   },
-  async python([, , verb, dir, ...rest]) { // -m runner check|run <dir>
+  async python([, , verb, dir, ...rest]) { // -m runner check|run <dir>, or compare <a> <b>
     const cheat = dir.includes("/planted/"), act = begin(cheat ? "planted" : verb);
     await sleep(verb === "run" ? 400 : 150);
     if (act === "crash") { console.error("boom: out of memory"); process.exit(1); }
+    if (verb === "compare") {
+      const difference = Number(fs.readFileSync(dir, "utf8") !== fs.readFileSync(rest[0], "utf8"));
+      console.log(JSON.stringify({ series: 2, rows: 14, max_difference: difference, same: !difference }));
+      return;
+    }
     if (verb === "check") { // the planted cheat is caught unless FAKE_PLANTED says otherwise
       const problems = act === "leak" || (cheat && !process.env.FAKE_PLANTED) ? [{ rule: "leak", line: 1, detail: "uses future sales" }] : [];
       fs.writeFileSync(`${dir}/check.json`, JSON.stringify({ ok: !problems.length, problems }));
@@ -62,7 +73,8 @@ const fakes = {
     const out = rest[rest.indexOf("--out") + 1];
     const list = (k) => { const a = rest.slice(rest.indexOf(k) + 1), end = a.findIndex((x) => x.startsWith("--")); return end < 0 ? a : a.slice(0, end); };
     fs.mkdirSync(out, { recursive: true });
-    for (const w of list("--windows")) for (const s of list("--seeds")) fs.writeFileSync(`${out}/pred_${w}_${s}.parquet`, "fake");
+    const code = `${dir}/experiment.py`, pred = fs.existsSync(code) && fs.readFileSync(code, "utf8").includes("# differ") ? "differ" : "fake";
+    for (const w of list("--windows")) for (const s of list("--seeds")) fs.writeFileSync(`${out}/pred_${w}_${s}.parquet`, pred);
     fs.writeFileSync(`${out}/run.json`, JSON.stringify({ cells: { v1_1: { seconds: Number(process.env.FAKE_SECONDS ?? 1), peak_ram_bytes: 1e9, peak_gpu_bytes: 1e8 } } }));
   },
   async judge() {
@@ -88,7 +100,8 @@ function killer() {
   const { appendFileSync, renameSync, readFileSync, existsSync } = fs, realSpawn = cp.spawn, marks = `${LOG}.kills`;
   let step = null;
   const die = (point) => { // once per point, over all restarts
-    if (step !== process.env.KILL_STEP || (existsSync(marks) && readFileSync(marks, "utf8").includes(`${point}\n`))) return;
+    const wanted = process.env.KILL_AT ? process.env.KILL_AT.split(",").includes(point) : step === process.env.KILL_STEP;
+    if (!wanted || (existsSync(marks) && readFileSync(marks, "utf8").includes(`${point}\n`))) return;
     appendFileSync(marks, `${point}\n`);
     process.kill(process.pid, "SIGKILL");
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); // never go past this point
@@ -108,7 +121,7 @@ function killer() {
 }
 
 if (process.argv[1] === import.meta.filename) await fakes[process.argv[2]](process.argv.slice(3));
-else if (process.env.KILL_STEP) killer();
+else if (process.env.KILL_STEP || process.env.KILL_AT) killer();
 else if (process.env.FAKE_BROKEN) {
   const arg = (k) => process.argv[process.argv.indexOf(k) + 1];
   if (`${arg("--id")}:${arg("--stage")}` === process.env.FAKE_BROKEN) {

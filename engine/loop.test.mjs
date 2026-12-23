@@ -51,14 +51,14 @@ function setup(t, plan = {}) {
   return w;
 }
 async function until(what) {
-  for (let i = 0; i < 1500; i++) { if (what()) return; await sleep(20); }
+  for (let i = 0; i < 2500; i++) { if (what()) return; await sleep(20); } // the test files run side by side on a busy machine
   throw new Error(`timed out waiting for ${what}`);
 }
 
 describe("loop", { concurrency: 8 }, () => {
   test("a short run finishes several experiments, each id and lesson once, and stops at the end time", async (t) => {
     const w = setup(t, { FAKE_JUDGE: "worse" });
-    await w.finish(24);
+    await w.finish(45);
     const end = Date.parse(json(`${w.state}/loop.json`).end), ids = w.lessons().map((l) => l.id);
     assert.ok(Date.now() >= end);
     assert.ok(ids.length >= 3, `${ids}`);
@@ -67,7 +67,7 @@ describe("loop", { concurrency: 8 }, () => {
     const events = jsonl(`${w.state}/events.jsonl`);
     for (const e of events) if (e.step === "loop" && ["created", "starting"].includes(e.event)) assert.ok(Date.parse(e.time) < end + 1000, `${e.event} ${e.experiment}`);
     const before = w.calls("claude").length;
-    await w.finish(24); // the same command again keeps the end time
+    await w.finish(45); // the same command again keeps the end time
     assert.equal(Date.parse(json(`${w.state}/loop.json`).end), end);
     assert.equal(w.calls("claude").length, before);
   });

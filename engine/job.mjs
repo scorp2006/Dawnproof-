@@ -59,7 +59,7 @@ const causeOf = (code, err) => {
  * attempt means: {kind: "done"|"rejected"|"crash"|"again"|"wait", text, note}. "again" retries at once with the note,
  * at most twice, then counts as "wait". "wait" is Claude being unavailable and is never a crash.
  */
-export async function runJob({ dir, cwd, command, input = () => "", limit = 0, maxCrashes, verdict, log }) {
+export async function runJob({ dir, cwd, command, input = () => "", limit = 0, maxCrashes, verdict, log, env = {}, notes = `${STATE}/claude` }) {
   const file = `${dir}/job.json`;
   let s = readJson(file) ?? save(file, { attempt: 1, crashes: 0, waits: 0, again: 0, retry_at: null, note: null });
   while (!s.status) {
@@ -69,7 +69,7 @@ export async function runJob({ dir, cwd, command, input = () => "", limit = 0, m
       while (Date.now() < Date.parse(s.retry_at ?? 0)) await sleep(Math.min(1000, Date.parse(s.retry_at) - Date.now()));
       save(path("in"), input(s.note));
       log("launching", { attempt: n });
-      const c = spawn("/usr/bin/bash", ["-c", WRAPPER, "job", dir, String(n), String(limit), cwd, ...command(n)], { detached: true, stdio: "ignore", env: childEnv() });
+      const c = spawn("/usr/bin/bash", ["-c", WRAPPER, "job", dir, String(n), String(limit), cwd, ...command(n)], { detached: true, stdio: "ignore", env: { ...childEnv(), ...env } });
       let ended = false;
       c.on("exit", () => { ended = true; }).on("error", () => { ended = true; }).unref();
       while (!existsSync(path("pid"))) {
@@ -90,7 +90,7 @@ export async function runJob({ dir, cwd, command, input = () => "", limit = 0, m
       s = crashes >= maxCrashes ? { ...s, crashes, status: "failed", cause } : { ...next, crashes, cause };
     } else {
       const when = statSync(path("pid")).mtime.toISOString().replaceAll(":", "-");
-      save(`${STATE}/claude/${when}-${basename(dir)}-${n}.txt`, v.text);
+      save(`${notes}/${when}-${basename(dir)}-${n}.txt`, v.text);
       if (v.kind === "again" && s.again < 2) s = { ...next, again: s.again + 1, note: v.note };
       else {
         const at = (v.kind === "wait" && resetTime(v.text)) || Date.now() + WAITS[Math.min(s.waits, WAITS.length - 1)];

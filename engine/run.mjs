@@ -2,13 +2,13 @@
 // A card in <state>/experiments/<id>/card-in.json is used instead of asking Claude.
 // One experiment as a durable Omega workflow per stage. Run the same command again after a crash and it continues.
 import { SqliteWorkflowRunStore, createOmega, createWorkflowCheckpointer, defineWorkflow, inputStep, outputStep, tool, toolStep, workflowEdge } from "@future-agi/omega-core";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { ask, unavailable } from "./claude.mjs";
+import { ask } from "./claude.mjs";
 import { runJob } from "./job.mjs";
-import { LIMITS, PYTHON, ROOT, SHARED, STAGES, STATE, childEnv, command, ended as endedOf, event, experiments, inside, output as outputOf, readJson, readText, rules, save, sha256, sleep, submit } from "./util.mjs";
+import { tirion } from "./tirion.mjs";
+import { LIMITS, PYTHON, ROOT, SHARED, STAGES, STATE, ended as endedOf, event, experiments, inside, output as outputOf, readJson, readText, rules, save, sha256, sleep, submit } from "./util.mjs";
 
 const { values: args } = parseArgs({ options: { id: { type: "string" }, scope: { type: "string" }, stage: { type: "string" } } });
 // Paths are built only from these checked values, never from the arguments themselves.
@@ -181,40 +181,9 @@ Limits for one full run: ${numbers(LIMITS)} (it is stopped after 30 minutes).
 Change only speed and memory: batch size with a matching learning rate, fewer steps or ensemble members, smaller types, no copies, work in chunks, more CPU threads. Keep the idea, the inputs and the target. Where the card's method names such numbers, this comes first.\n`;
 }
 
-async function tirion(step, name, extra = "") {
-  const dir = `${DIR}/tirion/${name}`, result = (n) => `${dir}/result.${n}.json`;
-  const blocked = (n) => { // why attempt n was stopped for an approval that nobody can give at night, or null
-    const line = readText(`${dir}/out.${n}`).split("\n").findLast((l) => l.startsWith('{"type":"approval_denied"'));
-    try { return line ? JSON.parse(line).data.reason : null; } catch { return null; }
-  };
-  const hint = (why) => (why ? `\nYour last try was stopped because it ran something that needs approval: ${why}. Nobody can approve it, so do it another allowed way or leave it out. Files it wrote are still here.` : "");
-  const job = await runJob({
-    dir, cwd: CODE, limit: 1000, maxCrashes: rules.max_crashes, log: log(step),
-    command: (n) => [...command("DAWNPROOF_TIRION", "tirion"), "-C", CODE, "--prompt", codePrompt(extra + hint(blocked(n - 1))), "--mode", "build", "--access", "workspace",
-      "--shell-sandbox", "required", "--prompt-permission-mode", "fail-on-ask", "--no-memory-auto-save", "--no-subagents",
-      "--timeout", "900", "--format", "jsonl", "--result-file", result(n)],
-    async verdict({ code, err, n }) {
-      if (code === 0) return { kind: "done" };
-      let r = {};
-      try { r = readJson(result(n)) ?? {}; } catch { /* a cut-off file says nothing */ }
-      const kind = r.exit_classification, error = JSON.stringify(r.error ?? null);
-      if (["permission_fail", "budget_cap", "incomplete", "structured_output_invalid"].includes(kind)) return { kind: "crash" };
-      // Tirion reports a refusal by Claude like any other failure. Hints in its error text and a question to Claude itself decide.
-      const hint = code === 75 || kind === "connection_lost" ||
-        /limit|quota|overload|capacity|unavailable|network|connect|timed? ?out|log ?in|auth|credit|billing|\b(4[02]9|40[123]|5\d\d)\b/i.test(error);
-      const silent = hint ? "" : await unavailable();
-      return silent === null ? { kind: "crash" } : { kind: "wait", text: `exit ${code}\n${error}\n${err}\n${silent}` };
-    },
-  });
-  let session = null;
-  for (const text of [readText(result(job.attempt)), readText(`${dir}/out.${job.attempt}`)]) session ??= text.match(/"session_id"\s*:\s*"([^"]+)"/)?.[1] ?? null;
-  save(`${dir}/session.json`, { session_id: session, attempt: job.attempt });
-  return job.status === "done" ? { status: "ok", session_id: session } : { status: "failed", cause: blocked(job.attempt) ? `Blocked: needs approval (${blocked(job.attempt)}). This says nothing about the idea.` : `Tirion failed: ${job.cause}` };
-}
+const tirionRun = (step, name, extra = "") => tirion({ dir: `${DIR}/tirion/${name}`, cwd: CODE, log: log(step), prompt: (hint) => codePrompt(extra + hint) });
 async function writeCode() {
-  mkdirSync(CODE, { recursive: true });
-  execFileSync("/usr/bin/git", ["init", "-q", CODE], { stdio: "ignore", env: childEnv() });
-  const result = await tirion("write_code", "write"), code = (x) => `${STATE}/experiments/${x}/code/experiment.py`;
+  const result = await tirionRun("write_code", "write"), code = (x) => `${STATE}/experiments/${x}/code/experiment.py`;
   if (result.status !== "ok" || !existsSync(code(id))) return result;
   const { adapt } = output("propose"); // a full copy may well stay the same as another's code
   if (adapt) return { ...result, source: `adapted for full scope from ${adapt.from}` };
@@ -248,7 +217,7 @@ async function check() {
   const { source, adapt } = output("propose");
   if (r.problems?.length && (adapt || !source.startsWith("promoted"))) { // an unchanged copy stays the same code
     save(saved, r.problems);
-    const fix = await tirion("check", "repair", `\nThe files are already here, but the check found these problems. Fix them:\n${JSON.stringify(r.problems, null, 2)}`);
+    const fix = await tirionRun("check", "repair", `\nThe files are already here, but the check found these problems. Fix them:\n${JSON.stringify(r.problems, null, 2)}`);
     if (fix.status !== "ok") return fix;
     r = await checkOnce(2);
     repaired = true;

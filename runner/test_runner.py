@@ -1,3 +1,4 @@
+import fcntl
 import functools
 import http.server
 import json
@@ -13,7 +14,7 @@ import pandas as pd
 import pytest
 
 from runner.check import RULES, check
-from runner.run import load_visible, read_output, window_frames
+from runner.run import load_visible, read_output, sandbox, window_frames
 
 ROOT = Path(__file__).resolve().parents[1]
 START = RULES["validation_windows"]["v1"]
@@ -265,6 +266,36 @@ def test_rerun_skips_finished_cells_and_keeps_workdir(tmp_path, shared):
     assert os.stat(out / "pred_v1_1.parquet").st_mtime_ns == before
     assert (out / "cells/v1_2/workdir/mark").exists() and not (out / "error.json").exists()
     assert set(json.loads((out / "run.json").read_text())["cells"]) == {"v1_1", "v1_2"}
+
+
+@needs_bwrap
+def test_cpu_run_hides_the_gpu_and_takes_no_gpu_lock(tmp_path, shared):
+    state = tmp_path / "state"
+    state.mkdir()
+    code = body('assert os.environ["CUDA_VISIBLE_DEVICES"] == "" and not torch.cuda.is_available()')
+    with open(state / "gpu.lock", "w") as lock:  # a run in progress holds it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        done = run(experiment(tmp_path / "e", code), tmp_path / "out", extra=("--cpu",))
+    assert done.returncode == 0, done.stderr
+    assert len(pd.read_parquet(tmp_path / "out/pred_v1_1.parquet")) == 21
+
+
+def test_only_a_cpu_run_changes_the_sandbox(tmp_path):
+    plain, cpu = (list(map(str, sandbox(tmp_path, tmp_path, 1, flag))) for flag in (False, True))
+    assert "/dev/dxg" in plain and "CUDA_VISIBLE_DEVICES" not in plain
+    assert "/dev/dxg" not in cpu and cpu[cpu.index("CUDA_VISIBLE_DEVICES") + 1] == ""
+
+
+def test_compare(tmp_path):
+    rows = pd.DataFrame({"series": [1, 1, 2], "date": ["a", "b", "a"], "prediction": [1.0, 2.0, 3.0]})
+    rows.to_parquet(tmp_path / "a.parquet")
+    for name, added, same in (("near", 5e-7, True), ("far", 2e-6, False)):
+        rows.assign(prediction=rows.prediction + added).to_parquet(tmp_path / f"{name}.parquet")
+        found = json.loads(runner("compare", tmp_path / "a.parquet", tmp_path / f"{name}.parquet").stdout)
+        assert (found["series"], found["rows"], found["same"]) == (2, 3, same)
+        assert found["max_difference"] == pytest.approx(added)
+    rows[::-1].to_parquet(tmp_path / "other.parquet")
+    assert runner("compare", tmp_path / "a.parquet", tmp_path / "other.parquet").returncode != 0
 
 
 @needs_bwrap
