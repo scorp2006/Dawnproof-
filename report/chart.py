@@ -2,7 +2,7 @@
 import html
 from datetime import datetime, timedelta
 
-WIDTH, PANEL, LEFT, RIGHT, TOP, HIGH, CHAR = 900, 320, 62, 800, 62, 210, 8.8
+WIDTH, PANEL, LEFT, RIGHT, TOP, HIGH, CHAR = 900, 320, 62, 778, 62, 210, 8.8
 # Used by the page's own style and, with their colours, by the file.
 STYLE = """svg.chart{font:16px system-ui,sans-serif;fill:var(--ink)}
 .chart .grid{stroke:var(--ink);opacity:.15}.chart .best{fill:none;stroke:var(--sun);stroke-width:3}
@@ -86,7 +86,8 @@ def panel(at, scope, points, before, baseline, start, end):
             best = p["wape"]
     if path:
         out.append(f'<path class="best" d="{path}H{RIGHT}"/>'
-                   f'<text x="{RIGHT + 6}" y="{y(best) + 5}">best so far</text>')
+                   f'<text x="{RIGHT + 6}" y="{y(best) - 2}">best that</text>'
+                   f'<text x="{RIGHT + 6}" y="{y(best) + 16}">passed the test</text>')
     taken = [(x(p["time"]) - 5, y(p["wape"]) - 5, x(p["time"]) + 5, y(p["wape"]) + 5) for p in points]
     for p in points:
         kind, word = ("won", "promoted") if p["won"] else ("lost", "not better")
@@ -102,16 +103,18 @@ def panel(at, scope, points, before, baseline, start, end):
 def chart(panels, start, end, standalone):
     """panels: (scope, points in time order, best score before the run, simple forecast score)."""
     start, end = start or datetime.now().astimezone(), end or datetime.now().astimezone()
-    height = PANEL * len(panels) + 10
+    height = PANEL * len(panels) + 34
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" class="chart" viewBox="0 0 {WIDTH} {height}" role="img" '
            'aria-labelledby="chart-title chart-desc">',
            '<title id="chart-title">Scores of the experiments in this run</title>',
            '<desc id="chart-desc">Sample data and full data in separate panels, over local time. Lower is better. '
-           'Filled dots were promoted, hollow dots were not better. The line is the best score so far.</desc>']
+           'Filled dots were promoted, hollow dots were not better. The line is the best score that passed the test.</desc>']
     if standalone:
         out += [f"<style>{COLOURS}{STYLE}</style>", f'<rect class="back" width="{WIDTH}" height="{height}"/>']
     for i, one in enumerate(panels):
         out += panel(i * PANEL, *one, start, end)
-    out.append(f'<text x="0" y="{height - 6}">Filled dot: promoted. Hollow dot: not better. '
-               'Across: local time.</text>')
+    out.append(f'<text x="0" y="{height - 30}">Filled dot: passed the test. Hollow dot: did not. '
+               'Across: local time.</text>'
+               f'<text x="0" y="{height - 8}">A hollow dot below the line had a better average, but its gain was '
+               'too small to trust.</text>')
     return "\n".join([*out, "</svg>\n"])

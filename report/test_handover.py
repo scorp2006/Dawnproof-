@@ -63,7 +63,7 @@ def test_a_run_with_a_failure_a_near_miss_and_an_improvement(tmp_path):
     for sentence in [
             "about 20% less error than the simple forecast (0.4800 against 0.6000", "A close call: it gained 0.0110",
             "The run covers 0.8 hours.", "5 experiments got a result. 1 won on the sample data and 1 on the full",
-            "started again after a stop or crash: 1 time.", "e1 (sample) failed: exit code 1",
+            "The training job for e1 ended early. The engine tried again by itself, and that is not finished yet.", "e1 (sample) failed: exit code 1",
             "Job attempts that crashed: 1 while training. The last cause saved: none saved.", "had not finished when this report was made", "wait for Claude 1 time.", "was 5 minutes.",
             "3 of 5 results did not beat", "The weakest sample one was e&lt;4&gt;, score 0.5500: Idea of e&lt;4&gt;.",
             "e5-full has a lower (better) average score than the best model, 0.4700 against 0.4800",
@@ -73,7 +73,7 @@ def test_a_run_with_a_failure_a_near_miss_and_an_improvement(tmp_path):
         assert sentence in text.replace("\\", ""), sentence
     assert "More words" not in text and "did not improve" not in text and text.count("how much a score moves") == 1
     svg = (tmp_path / "report/scores.svg").read_text()
-    assert "e&lt;4&gt;" in svg and "e<4>" not in svg and "best so far" in svg
+    assert "e&lt;4&gt;" in svg and "e<4>" not in svg and "passed the test" in svg
     assert svg.count('class="won"') == 2 and svg.count('class="lost"') == 3
 
 
@@ -151,3 +151,18 @@ def test_downloads_leave_out_the_hidden_week_and_the_notebook_agrees(tmp_path, m
     (folder / "run/pred_v1_1.parquet").write_text("broken")
     assert "predictions.csv.gz could not be made." in handover(tmp_path).replace("\\", "")
     assert sorted(p.name for p in out.iterdir()) == ["model.zip", "notebook.ipynb"]
+
+
+def test_greeting_and_retry_say_what_the_log_says(tmp_path):
+    crash = event(1, "e1", "crashed", "write_code") | {"detail": {"attempt": 1}}
+    rows = [event(0, None, "started", "loop", end="x"), event(0, "e1", "started", "write_code"), crash,
+            event(2, "e1", "launching", "write_code") | {"detail": {"attempt": 2}}, event(3, "e1", "done", "write_code")]
+    write_lines(tmp_path / "events.jsonl", rows)
+    write_lines(tmp_path / "lessons.jsonl", [
+        lesson(10, "e1", "sample", "promoted", 0.5, 0.1, 0.01), lesson(20, "e2", "sample", "not better", 0.6, -0.1, 0.01),
+        lesson(30, "e3", "sample", "not better", 0.49, 0.01, 0.02), lesson(40, "e4", "sample", "failed", cause="x")])
+    text = handover(tmp_path)
+    assert ("finished 4 experiments. 1 beat the best so far. The other 3 did not: 1 scored worse, and 1 did a little "
+            "better, but the gain was too small to trust, and 1 failed or broke the rules.") in text
+    assert ("Tirion's session for e1, which an earlier run had started, ended early. "
+            "The engine tried again by itself, and that worked.") in text

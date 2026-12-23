@@ -2,7 +2,7 @@
 import os
 import re
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from . import downloads
 from .build import baseline, details, final_verdicts, load, period, read_json, read_jsonl, restarts, short, write_splits
@@ -66,7 +66,47 @@ class Run:
     def idea(self):
         folder = self.data.state / "experiments" / str(self.model)
         card = read_json(folder / "code" / "card.json") or (read_json(folder / "propose.json") or {}).get("card")
-        return cut((card or {}).get("idea") or self.won.get("idea"))
+        return (card or {}).get("idea") or self.won.get("idea") or "No idea is saved."
+
+    def greeting(self):
+        """Opens the handover: how many experiments, how many won, and why the others did not."""
+        hours = int((self.end - self.start).total_seconds() // 3600) + 1
+        dark = sum((self.start + timedelta(hours=h)).hour in (22, 23, 0, 1, 2, 3, 4, 5) for h in range(hours))
+        hello = "Good morning. While you slept, I" if 2 * dark > hours else "Hello. During this run I"
+        done = [x for x in self.lessons if x.get("outcome")]
+        kinds = Counter("small" if x["outcome"] == "not better" and (number(x, "gain") or 0) > 0 else x["outcome"]
+                        for x in done)
+        won, rest = kinds["promoted"], len(done) - kinds["promoted"]
+        text = f"{hello} finished {plural(len(done), 'experiment')}. {won or 'None'} beat the best so far."
+        why = [f"{count} {words}" for count, words in (
+            (kinds["not better"], "scored worse"),
+            (kinds["small"], "did a little better, but the gain was too small to trust"),
+            (kinds["failed"] + kinds["rejected"], "failed or broke the rules")) if count]
+        return text + (f" The other {rest} did not: {', and '.join(why)}." if won and rest else
+                       f" Here is why: {', and '.join(why)}." if rest else "")
+
+    def again(self):
+        """What was tried again, in words. A crashed attempt may have been started in an earlier run."""
+        crashed = [e for e in self.events if e.get("event") == "crashed"]
+        for e in crashed[:3]:
+            def same(x, name, e=e):
+                return (x.get("event") == name and x.get("experiment") == e.get("experiment")
+                        and x.get("step") == e.get("step") and x["time"] >= e["time"])
+            who = {"write_code": "Tirion's session", "propose": "Claude's planning"}.get(
+                e.get("step"), f"The {STEPS.get(e.get('step'), 'job')} job")
+            old = (e.get("detail") or {}).get("attempt")
+            here = any(x.get("event") == "launching" and x.get("experiment") == e.get("experiment")
+                       and x.get("step") == e.get("step") and (x.get("detail") or {}).get("attempt") == old
+                       for x in self.events)
+            begun = "" if here or not old else ", which an earlier run had started,"
+            ending = ("and that worked" if any(same(x, "done") for x in self.events) else
+                      "but it failed for good" if any(same(x, "failed") for x in self.events) else
+                      "and that is not finished yet")
+            yield (f"{who} for {e.get('experiment')}{begun} ended early. The engine tried again by itself, {ending}.")
+        if len(crashed) > 3:
+            yield f"{len(crashed) - 3} more jobs ended early and were tried again."
+        if stopped := restarts(self.events) - len(crashed):
+            yield f"The engine started {plural(stopped, 'step')} again after a stop."
 
     def headline(self):
         count = f"{self.data.rules['scopes']['full']:,}"
@@ -78,17 +118,16 @@ class Run:
             yield "lead", (f"No model has beaten the simple forecast on all {count} shop-and-product pairs yet. "
                            f"Its error score is {score:.4f} (lower is better).")
         elif base:
-            yield "lead", (f"Our best model, {self.model}, makes about {100 * (1 - score / base):.0f}% less error "
+            yield "lead", (f"Our best model makes about {100 * (1 - score / base):.0f}% less error "
                            f"than the simple forecast ({score:.4f} against {base:.4f}, lower is better, on all "
                            f"{count} shop-and-product pairs).")
         else:
-            yield "lead", (f"Our best model, {self.model}, has an error score of {score:.4f} on all {count} "
+            yield "lead", (f"Our best model has an error score of {score:.4f} on all {count} "
                            "shop-and-product pairs. No simple forecast score is saved to compare with.")
         if not any(x.get("scope") == "full" and x.get("outcome") == "promoted" for x in self.lessons):
             yield "p", "This run did not improve the best full model."
         if not self.model:
             return
-        yield "p", f"Its idea: {self.idea()}"
         if self.hidden:
             yield "p", (f"On the hidden week, which chose no model, its error score was "
                         f"{self.hidden['mean']['wape_clean']:.4f}.")
@@ -102,7 +141,6 @@ class Run:
             return
         scored = [x for x in self.lessons if x.get("scores")]
         won = Counter(x.get("scope") for x in scored if x.get("outcome") == "promoted")
-        again = restarts(self.events)
         # The cheat is planted before the loop starts, so it is looked for after the earlier runs' last event.
         since = max((when(e["time"]) for e in self.before), default=None)
         leaks = [e for e in self.data.leaks if (not since or when(e["time"]) > since) and when(e["time"]) <= self.end]
@@ -113,8 +151,7 @@ class Run:
         lines = [f"The run covers {(self.end - self.start).total_seconds() / 3600:.1f} hours.",
                  f"{plural(len(scored), 'experiment')} got a result. {won['sample']} won on the sample data and "
                  f"{won['full']} on the full data.",
-                 f"Steps were started again after a stop or crash: {plural(again, 'time')}." if again else
-                 "No step had to be started again after a stop or crash.", cheat]
+                 *(list(self.again()) or ["No step had to be started again after a stop or crash."]), cheat]
         if not (self.data.state / "heartbeat.log").is_file():
             lines.append("No heartbeat log is saved, so silent pauses cannot be checked.")
         yield "ul", lines
@@ -271,7 +308,11 @@ class Run:
             yield "sub", f"{self.start:%Y-%m-%d}, this run: from {self.start:%H:%M} to {end} {self.end:%Z}."
             if self.running():
                 yield "p", "This run had not finished when this report was made, so the numbers can still change."
+            if any(x.get("outcome") for x in self.lessons):
+                yield "p", self.greeting()
         yield from self.headline()
+        if self.model:
+            yield "sub", f"In the log this model is called {self.model}. Its idea is on the details page."
         yield from self.happened()
         yield "chart", picture
         yield from self.wrong()
@@ -297,6 +338,9 @@ def build(shared, state):
     panels = list(run.panels())
     parts = list(run.blocks(chart(panels, run.start, run.end, False), files))
     long = list(details(data, unsplit))
+    if run.model:
+        first = next(i for i, block in enumerate(long) if block[0] == "h2")
+        long[first:first] = [("h2", "The best full model"), ("p", f"{run.model}: {run.idea()}")]
     for name, text in (("scores.svg", chart(panels, run.start, run.end, True)),
                        ("details.md", markdown(long)), ("details.html", web(long, "Dawnproof details")),
                        ("report.md", markdown(parts)), ("report.html", web(parts, "Morning report"))):
